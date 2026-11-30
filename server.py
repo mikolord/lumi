@@ -231,7 +231,9 @@ class Handler(SimpleHTTPRequestHandler):
         unlock=re.fullmatch(r'/api/share/([A-Za-z0-9_.\-]{10,80})/unlock',urlsplit(self.path).path)
         if unlock and self.accounts:
             try:
-                if not self.origin() or not self.origin_allowed():raise VaultError('Запрос с другого сайта запрещён.',403)
+                # Public visitors arrive through any proxy or domain, so the Origin allow-list does not apply here.
+                # A cross-site page cannot send JSON without a CORS preflight, which this server never grants.
+                if not self.headers.get('Content-Type','').lower().startswith('application/json'):raise VaultError('Некорректный запрос.',415)
                 size=int(self.headers.get('Content-Length','0'))
                 if not 0<size<=4096:raise VaultError('Некорректный запрос.',413)
                 body=json.loads(self.rfile.read(size));shares=self.get_shares()

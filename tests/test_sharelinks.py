@@ -66,12 +66,17 @@ class ShareLinkTests(SharingBase):
         codes=[self.status(attacker,f'/api/share/{token}/unlock',dict(password=str(n))) for n in range(8)]
         self.assertIn(429,codes);self.assertEqual(self.status(attacker,f'/api/share/{token}/unlock',dict(password='secret1')),429)
 
-    def test_unlock_requires_same_origin(self):
+    def test_unlock_works_through_any_domain_but_only_for_json(self):
         token=self.token(self.make(password='secret1'))
         import json,urllib.request
-        request=urllib.request.Request(self.url+f'/api/share/{token}/unlock',data=json.dumps(dict(password='secret1')).encode(),headers={'Origin':'https://evil.example','Content-Type':'application/json'})
-        with self.assertRaises(urllib.error.HTTPError) as caught:self.visitor.open(request)
-        self.assertEqual(caught.exception.code,403);caught.exception.close()
+        def post(content_type,origin):
+            request=urllib.request.Request(self.url+f'/api/share/{token}/unlock',data=json.dumps(dict(password='secret1')).encode(),headers={'Origin':origin,'Content-Type':content_type})
+            return self.visitor.open(request)
+        for content_type in ('text/plain','application/x-www-form-urlencoded'):
+            with self.assertRaises(urllib.error.HTTPError) as caught:post(content_type,'https://evil.example')
+            self.assertEqual(caught.exception.code,415);caught.exception.close()
+        with post('application/json','http://foto.example.club') as response:self.assertEqual(response.status,200)
+        self.assertFalse(self.raw(self.visitor,'/api/share/'+token)['locked'])
 
     def test_one_time_link_binds_to_first_browser(self):
         token=self.token(self.make(mode='once'))

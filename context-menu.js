@@ -25,6 +25,8 @@
     noticeTimer = setTimeout(() => notice.classList.add('hidden'), 2600);
   }
   const extraPaths = {
+    link: '<path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1.2 1.2"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1.2-1.2"/>',
+    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 5a3.5 3.5 0 0 1 0 6.5M18 14.8c2 .7 3.2 2.3 3.5 5.2"/>',
     copy: '<path d="M8 7H5v14h12v-3M9 3h7l4 4v10H9zM16 3v5h4"/>',
     duplicate: '<rect x="7" y="7" width="14" height="14" rx="3"/><path d="M17 4H6a2 2 0 0 0-2 2v11m10-7v8m-4-4h8"/>',
     hide: '<path d="m3 3 18 18M10.5 6.1A13 13 0 0 1 12 6c6.5 0 10 6 10 6a18 18 0 0 1-3.2 3.7M6.1 6.9A20 20 0 0 0 2 12s3.5 6 10 6a12 12 0 0 0 4.1-.7M10 10a3 3 0 0 0 4 4"/>',
@@ -37,6 +39,7 @@
   const row = (action, name, label, more = false, danger = false) => `<button class="photo-context-row${danger ? ' destructive' : ''}" data-action="${action}">${icon(name)}<span>${label}</span>${more ? '<span class="photo-context-chevron">›</span>' : ''}</button>`;
   const indexForCover=()=>state?.indices.length===1?state.indices[0]:-1;
   function renderMain() {
+    if (state?.album) { renderAlbumMenu(); return; }
     if(state?.indices.some(i=>window.PhotoVault?.state(i)==='shared')){const rights=window.PhotoManage?.sharedRights?.(state.indices)||{role:'viewer',remove:false};panel.innerHTML='<p class="photo-context-heading">Общий альбом · '+({viewer:'только просмотр',contributor:'вы участник',editor:'вы редактор'}[rights.role]||'только просмотр')+'</p>'+row('share','share','Поделиться и сохранить')+row('slideshow','slideshow','Начать слайд-шоу')+(rights.remove?'<div class="photo-context-divider"></div>'+row('shared-remove','trash','Убрать из альбома',false,true):'');return;}
 
     const items = state.indices, trashed = items.length > 0 && items.every(i => deleted.has(i)), hidden = items.length > 0 && items.every(i => hiddenItems.has(i));
@@ -48,7 +51,7 @@
     </div><div class="photo-context-divider"></div>
     ${state.viewerMenu ? '' : state.bulk ? row('select-all', 'photos', chosen.size === getSelectionItems().length ? 'Снять выделение' : 'Выбрать всё') : row('share', 'share', 'Поделиться')}
     ${state.viewerMenu ? '' : row('favorite', allFavorite ? 'unfavorite' : 'heart', allFavorite ? 'Удалить<br>из Избранного' : 'В Избранное')}
-    ${window.PhotoManage?.shareLink&&window.PHOTO_ACCOUNT?.id?row('link','share','Поделиться ссылкой'):''}
+    ${window.PhotoManage?.shareLink&&window.PHOTO_ACCOUNT?.id?row('link','link','Поделиться ссылкой'):''}
     ${row('save','share','Сохранить фото и видео')}
     ${state.bulk || state.viewerMenu ? row('slideshow', 'slideshow', 'Начать слайд-шоу') : ''}
     <div class="photo-context-divider"></div>
@@ -68,7 +71,7 @@
     pending = { tile, x, y, timer: setTimeout(() => {
       const target = pending?.tile;
       pending = null;
-      if (target?.isConnected && !selecting && !pinching) openMenu(target);
+      if (target?.isConnected && !selecting && !pinching) target.matches(albumSelector) ? openAlbumMenu(target) : openMenu(target);
     }, holdDelay) };
   }
   function moveHold(x, y) {
@@ -104,6 +107,49 @@
     const animations = [
       motion(overlay.querySelector('.photo-context-shade'), [{ opacity: 0 }, { opacity: 1 }], 280),
       motion(image, [{ transform: previewTransform(tile.getBoundingClientRect()), borderRadius: '4px' }, { transform: 'none', borderRadius: '24px' }], 420),
+      motion(panel, [{ opacity: 0, transform: 'translateY(-14px) scale(.88)' }, { opacity: 1, transform: 'none' }], 360),
+    ];
+    animations.forEach(a => a.finished.catch(() => {}).then(() => a.cancel()));
+    panel.focus({ preventScroll: true });
+  }
+  const albumSelector = '#albums [data-server-album]';
+  const emptyCover = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320"><rect width="320" height="320" rx="40" fill="#8e8e93" fill-opacity=".28"/><g fill="none" stroke="#8e8e93" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"><rect x="100" y="110" width="120" height="100" rx="16"/><path d="m108 196 36-36 28 28 16-16 24 24"/></g></svg>');
+  function renderAlbumMenu() {
+    const info = state.info, esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const rows = [];
+    if (!info.shared) {
+      rows.push(row('album-link', 'link', 'Поделиться ссылкой'), row('album-access', 'users', 'Доступ для пользователей'), '<div class="photo-context-divider"></div>', row('album-delete', 'trash', 'Удалить альбом', false, true));
+    } else {
+      if (info.role !== 'viewer') rows.push(row('shared-add', 'duplicate', 'Добавить фото и видео'));
+      if (info.role === 'editor') rows.push(row('shared-rename', 'calendar', 'Переименовать альбом'));
+      if (rows.length) rows.push('<div class="photo-context-divider"></div>');
+      rows.push(row('shared-leave', 'hide', 'Покинуть альбом', false, true));
+    }
+    panel.innerHTML = `<p class="photo-context-heading">${esc(info.name)}${info.shared ? ' · общий' : ''}</p>` + rows.join('');
+  }
+  function openAlbumMenu(card) {
+    if (state || closing || selecting || busy) return;
+    cancelHold();
+    const id = card.dataset.serverAlbum, info = window.PhotoManage?.albumMenu?.(id);
+    if (!info) return;
+    setFilterMenu(false);
+    const cover = card.querySelector('img');
+    state = { album: id, info, index: -1, indices: [], bulk: false, tile: card, focus: document.activeElement, overflow: document.body.style.overflow };
+    overlay.classList.remove('photo-context-bulk', 'photo-context-viewer');
+    panel.style.removeProperty('--selection-menu-top');
+    panel.style.removeProperty('--selection-menu-left');
+    panel.setAttribute('aria-label', 'Действия с альбомом');
+    suppressClickUntil = Date.now() + 650;
+    image.src = cover?.currentSrc || cover?.src || emptyCover;
+    image.style.aspectRatio = cover?.naturalWidth ? `${cover.naturalWidth} / ${cover.naturalHeight}` : '1 / 1';
+    overlay.classList.remove('hidden');
+    renderMain();
+    document.body.style.overflow = 'hidden';
+    document.querySelector('.app').inert = true;
+    card.classList.add('context-source');
+    const animations = [
+      motion(overlay.querySelector('.photo-context-shade'), [{ opacity: 0 }, { opacity: 1 }], 280),
+      motion(image, [{ transform: previewTransform(card.getBoundingClientRect()), borderRadius: '8px' }, { transform: 'none', borderRadius: '24px' }], 420),
       motion(panel, [{ opacity: 0, transform: 'translateY(-14px) scale(.88)' }, { opacity: 1, transform: 'none' }], 360),
     ];
     animations.forEach(a => a.finished.catch(() => {}).then(() => a.cancel()));
@@ -255,6 +301,7 @@
     if (!state || closing) return;
     const index = state.index, indices = [...state.indices], wasViewer = Boolean(state.viewerMenu);
     if (action === 'back') { renderMain(); return; }
+    if (state.album) { const id = state.album; await closeMenu(); window.PhotoManage?.albumAction?.(id, action); return; }
     if (action === 'album-cover') {await closeMenu();try{await window.PhotoManage.setCover(index);announce('Обложка альбома обновлена');}catch(e){announce(e.message);}return;}
     if (action === 'albums') { if(window.PhotoManage){await closeMenu();window.PhotoManage.pickAlbum(indices);}else renderAlbums(); return; }
     if (action === 'information') { renderInformation(); return; }
@@ -345,14 +392,14 @@
     if (e.target.closest('.photo-context-close')) { await closeMenu(); if (selecting) $('#select').click(); return; }
     if (e.target.closest('.photo-context-panel')) return;
     if (e.target.closest('.photo-context-preview') && state && !closing) {
-      const { index, tile } = state;
+      const { index, tile, album } = state;
       await closeMenu();
-      openViewer(index, tile);
+      if (album) openCollection('album:' + album, tile); else openViewer(index, tile);
     } else closeMenu();
   });
   document.addEventListener('touchstart', e => {
     if (e.touches.length !== 1) { cancelHold(); return; }
-    const tile = e.target.closest('.grid .tile');
+    const tile = e.target.closest('.grid .tile, ' + albumSelector);
     if (!tile) return;
     startHold(tile, e.touches[0].clientX, e.touches[0].clientY);
   }, { passive: true });
@@ -365,7 +412,7 @@
   document.addEventListener('touchcancel', cancelHold, { passive: true });
   document.addEventListener('pointerdown', e => {
     if (e.pointerType === 'touch' || e.button !== 0) return;
-    const tile = e.target.closest('.grid .tile');
+    const tile = e.target.closest('.grid .tile, ' + albumSelector);
     if (tile) startHold(tile, e.clientX, e.clientY);
   });
   document.addEventListener('pointermove', e => { if (e.pointerType !== 'touch') moveHold(e.clientX, e.clientY); });
@@ -374,11 +421,13 @@
   document.addEventListener('scroll', cancelHold, true);
   document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelHold(); closeMenu(); } });
   document.addEventListener('click', e => {
-    if (e.target.closest('.grid .tile') && (state || closing || Date.now() < suppressClickUntil)) {
+    if (e.target.closest('.grid .tile, ' + albumSelector) && (state || closing || Date.now() < suppressClickUntil)) {
       e.preventDefault(); e.stopImmediatePropagation();
     }
   }, true);
   document.addEventListener('contextmenu', e => {
+    const card = e.target.closest(albumSelector);
+    if (card) { e.preventDefault(); if (viewer.classList.contains('hidden')) openAlbumMenu(card); return; }
     const tile = e.target.closest('.grid .tile');
     if (!tile) return;
     e.preventDefault();
