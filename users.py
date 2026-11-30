@@ -36,6 +36,8 @@ class Accounts:
               CREATE TABLE IF NOT EXISTS album_grants(owner_id TEXT NOT NULL,album_id TEXT NOT NULL,user_id TEXT NOT NULL,
                 PRIMARY KEY(owner_id,album_id,user_id));
             ''')
+            if 'role' not in [row[1] for row in control.db.execute('PRAGMA table_info(album_grants)')]:
+                control.db.execute("ALTER TABLE album_grants ADD COLUMN role TEXT NOT NULL DEFAULT 'viewer'")
             if 'user_id' not in [row[1] for row in control.db.execute('PRAGMA table_info(account_sessions)')]:
                 control.db.execute('ALTER TABLE account_sessions ADD COLUMN user_id TEXT')
             columns={row[1] for row in control.db.execute('PRAGMA table_info(account_sessions)')}
@@ -377,6 +379,7 @@ class Accounts:
                 self.control.db.execute('PRAGMA secure_delete=ON')
                 self.control.db.execute('DELETE FROM account_sessions WHERE user_id=?',(uid,))
                 self.control.db.execute('DELETE FROM album_grants WHERE owner_id=? OR user_id=?',(uid,uid))
+                if self.control.db.execute("SELECT 1 FROM sqlite_master WHERE name='share_links'").fetchone():self.control.db.execute('DELETE FROM share_links WHERE owner_id=?',(uid,))
                 self.control.db.execute('INSERT INTO deleted_libraries VALUES(?,?,?)',(uid,int(body['files']=='delete'),user['legacy']))
                 self.control.db.execute('DELETE FROM users WHERE id=?',(uid,))
             v.retired=True
@@ -398,22 +401,96 @@ class Accounts:
                 self.remote_imports[user['id']]=ImmichImport(self,user['id'],v,importer)
             return self.remote_imports[user['id']]
 
-    def set_grants(self,token,album_id,user_ids):
+    ROLES=('viewer','contributor','editor')
+
+    def set_grants(self,token,album_id,members):
+        """members: list of user ids (viewers) or of {user, role} objects."""
         owner,v,_=self.context(token)
-        if not isinstance(user_ids,list) or len(user_ids)>500:raise VaultError('Некорректный список пользователей.')
+        if not isinstance(members,list) or len(members)>500:raise VaultError('Некорректный список пользователей.')
+        roles={}
+        for member in members:
+            uid,role=(member,'viewer') if isinstance(member,str) else (member.get('user'),member.get('role','viewer')) if isinstance(member,dict) else (None,None)
+            if not isinstance(uid,str) or role not in self.ROLES:raise VaultError('Некорректный список пользователей.')
+            roles[uid]=role
+        user_ids=list(roles)
         with v.lock:
             if not v.db.execute('SELECT 1 FROM albums WHERE id=?',(album_id,)).fetchone():raise VaultError('Альбом не найден.',404)
         with self.control.lock,self.control.db:
             for uid in user_ids:
                 if uid==owner['id'] or not self.control.db.execute('SELECT 1 FROM users WHERE id=? AND disabled=0',(uid,)).fetchone():raise VaultError('Пользователь не найден.')
             self.control.db.execute('DELETE FROM album_grants WHERE owner_id=? AND album_id=?',(owner['id'],album_id))
-            self.control.db.executemany('INSERT INTO album_grants VALUES(?,?,?)',[(owner['id'],album_id,uid) for uid in set(user_ids)])
+            self.control.db.executemany('INSERT INTO album_grants(owner_id,album_id,user_id,role) VALUES(?,?,?,?)',[(owner['id'],album_id,uid,role) for uid,role in roles.items()])
+        return dict(ok=True)
+
+    def _grant(self,user,owner_id,album_id,minimum='viewer'):
+        with self.control.lock:
+            row=self.control.db.execute('SELECT g.role,u.* FROM album_grants g JOIN users u ON u.id=g.owner_id WHERE g.owner_id=? AND g.album_id=? AND g.user_id=? AND u.disabled=0',(owner_id,album_id,user['id'])).fetchone()
+        if not row:raise VaultError('Альбом недоступен.',404)
+        if self.ROLES.index(row['role'])<self.ROLES.index(minimum):raise VaultError('Для этого действия недостаточно прав в альбоме.',403)
+        return dict(row)
+
+    def contributor_library(self,token,owner_id,album_id):
+        """Library of the album owner for a member who may add files."""
+        me=self.require(token);grant=self._grant(me,owner_id,album_id,'contributor')
+        v,importer=self.library(grant)
+        with v.lock:
+            if not v.db.execute('SELECT 1 FROM albums WHERE id=?',(album_id,)).fetchone():raise VaultError('Альбом не найден.',404)
+        return v,importer
+
+    def contribute(self,token,owner_id,album_id,asset_id):
+        me=self.require(token);v,_=self.contributor_library(token,owner_id,album_id)
+        with v.lock,v.db:
+            v.db.execute('INSERT OR IGNORE INTO album_items(album_id,asset_id) VALUES(?,?)',(album_id,asset_id))
+            v.db.execute('INSERT OR IGNORE INTO album_contrib(album_id,asset_id,user_id) VALUES(?,?,?)',(album_id,asset_id,me['id']))
+
+    def _shared_asset_ids(self,me,indices,owner_id,album_id):
+        mine_v,_=self.library(me)
+        if not isinstance(indices,list) or not 1<=len(indices)<=500 or any(type(i) is not int for i in indices):raise VaultError('Выбери файлы.')
+        result=[]
+        with mine_v.lock:
+            for index in indices:
+                row=mine_v.db.execute("SELECT media_key FROM assets WHERE id=? AND state='shared'",(index,)).fetchone()
+                match=re.fullmatch(r'/media/shared/([a-f0-9]{32})/([a-f0-9]{32})/(\d+)',json.loads(row[0])) if row else None
+                if not match or match[1]!=owner_id or match[2]!=album_id:raise VaultError('Файл не из этого альбома.',404)
+                result.append(int(match[3]))
+        return result
+
+    def shared_action(self,token,body):
+        me=self.require(token);action=body.get('action');owner_id,album_id=body.get('owner'),body.get('album')
+        if not isinstance(owner_id,str) or not isinstance(album_id,str):raise VaultError('Альбом недоступен.',404)
+        if action=='leave':
+            self._grant(me,owner_id,album_id)
+            with self.control.lock,self.control.db:self.control.db.execute('DELETE FROM album_grants WHERE owner_id=? AND album_id=? AND user_id=?',(owner_id,album_id,me['id']))
+            return dict(ok=True)
+        if action not in ('remove','rename','cover'):raise VaultError('Неизвестное действие.')
+        grant=self._grant(me,owner_id,album_id,'contributor' if action=='remove' else 'editor')
+        v,_=self.library(grant)
+        with v.lock,v.db:
+            album=v.db.execute('SELECT * FROM albums WHERE id=?',(album_id,)).fetchone()
+            if not album:raise VaultError('Альбом не найден.',404)
+            if action=='rename':
+                name=body.get('name')
+                if not isinstance(name,str) or not 1<=len(name.strip())<=80 or name.strip() in ('Недавние','Избранное','Видео','Скрытые','Недавно удалённые'):raise VaultError('Укажи другое название альбома — до 80 символов.')
+                if v.db.execute('SELECT 1 FROM albums WHERE name=? AND id!=?',(name.strip(),album_id)).fetchone():raise VaultError('Альбом с таким именем уже есть у владельца.',409)
+                v.db.execute('UPDATE albums SET name=? WHERE id=?',(name.strip(),album_id))
+        if action in ('remove','cover'):
+            ids=self._shared_asset_ids(me,body.get('indices') if action=='remove' else [body.get('index')],owner_id,album_id)
+            with v.lock,v.db:
+                if action=='cover':
+                    if not v.db.execute('SELECT 1 FROM album_items WHERE album_id=? AND asset_id=?',(album_id,ids[0])).fetchone():raise VaultError('Выбери фотографию из этого альбома.',404)
+                    v.db.execute('UPDATE albums SET cover_id=? WHERE id=?',(ids[0],album_id))
+                else:
+                    if grant['role']!='editor':
+                        for asset in ids:
+                            if not v.db.execute('SELECT 1 FROM album_contrib WHERE album_id=? AND asset_id=? AND user_id=?',(album_id,asset,me['id'])).fetchone():raise VaultError('Участник может убирать из альбома только свои файлы.',403)
+                    v.db.executemany('DELETE FROM album_items WHERE album_id=? AND asset_id=?',[(album_id,a) for a in ids])
+                    v.db.executemany('DELETE FROM album_contrib WHERE album_id=? AND asset_id=?',[(album_id,a) for a in ids])
         return dict(ok=True)
 
     def shared(self,token):
         recipient=self.require(token)
         with self.control.lock:
-            grants=[dict(row) for row in self.control.db.execute('SELECT u.*,g.album_id FROM album_grants g JOIN users u ON u.id=g.owner_id WHERE g.user_id=? AND u.disabled=0',(recipient['id'],))]
+            grants=[dict(row) for row in self.control.db.execute('SELECT u.*,g.album_id,g.role AS grant_role FROM album_grants g JOIN users u ON u.id=g.owner_id WHERE g.user_id=? AND u.disabled=0',(recipient['id'],))]
         result=[]
         for grant in grants:
             v,_=self.library(grant)
@@ -421,13 +498,14 @@ class Accounts:
                 album=v.db.execute('SELECT * FROM albums WHERE id=?',(grant['album_id'],)).fetchone()
                 if not album:continue
                 items=[dict(row) for row in v.db.execute("SELECT a.* FROM assets a JOIN album_items i ON a.id=i.asset_id WHERE i.album_id=? AND a.state='public' ORDER BY a.id",(album['id'],))]
+                mine={r[0] for r in v.db.execute('SELECT asset_id FROM album_contrib WHERE album_id=? AND user_id=?',(album['id'],recipient['id']))}
             for item in items:
                 with v.lock:edit=v.db.execute('SELECT metadata,revision FROM asset_edits WHERE asset_id=?',(item['id'],)).fetchone()
                 source=v.asset_metadata(item)
                 item['metadata']=json.dumps(v.display_metadata(source,json.loads(edit['metadata'])) if edit else source)
                 if edit:item['revision']=edit['revision']
             visible=[item['id'] for item in items]
-            result.append(dict(owner=grant['id'],ownerName=grant['name'],id=album['id'],name=album['name'],items=items,cover=album['cover_id'] if album['cover_id'] in visible else next(iter(visible),None)))
+            result.append(dict(owner=grant['id'],ownerName=grant['name'],role=grant['grant_role'],mine=mine,id=album['id'],name=album['name'],items=items,cover=album['cover_id'] if album['cover_id'] in visible else next(iter(visible),None)))
         return result
 
     def shared_path(self,token,owner,album,index,preview):
@@ -441,7 +519,7 @@ class Accounts:
         user,v,_=self.context(token)
         shared_albums=[];active=[]
         for shared in self.shared(token):
-            indices=[];cover=None
+            indices=[];cover=None;mine_indices=[];mine=shared.pop('mine')
             for row in shared.pop('items'):
                 route=f"/media/shared/{shared['owner']}/{shared['id']}/{row['id']}"
                 with v.lock,v.db:
@@ -453,9 +531,10 @@ class Accounts:
                         v.db.execute('INSERT INTO shared_items VALUES(?,?)',(route,index))
                     v.db.execute("UPDATE assets SET state='shared' WHERE id=?",(index,))
                 indices.append(index)
+                if row['id'] in mine:mine_indices.append(index)
                 if row['id']==shared.get('cover'):cover=index
                 active.append(dict(id=index,key=route,kind=row['kind'],state='shared',metadata=json.loads(row['metadata']),revision=row.get('revision',0),preview=route+'/preview',original=route+'/original'))
-            shared_albums.append(dict(id='shared:'+shared['owner']+':'+shared['id'],name=shared['name'],indices=indices,cover=cover,shared=True,ownerName=shared['ownerName']))
+            shared_albums.append(dict(id='shared:'+shared['owner']+':'+shared['id'],name=shared['name'],indices=indices,cover=cover,shared=True,ownerName=shared['ownerName'],owner=shared['owner'],albumId=shared['id'],role=shared['role'],mineIndices=mine_indices))
         with v.lock,v.db:
             known=[r[0] for r in v.db.execute('SELECT asset_id FROM shared_items')]
             keep={row['id'] for row in active}

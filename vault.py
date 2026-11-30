@@ -88,7 +88,7 @@ class Vault:
             if seed:
                 self._seed()
         with self.lock,self.db:
-            self.db.executescript('CREATE TABLE IF NOT EXISTS albums(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS album_items(album_id TEXT NOT NULL,asset_id INTEGER NOT NULL,PRIMARY KEY(album_id,asset_id)); CREATE TABLE IF NOT EXISTS shared_items(ref TEXT PRIMARY KEY,asset_id INTEGER NOT NULL);')
+            self.db.executescript('CREATE TABLE IF NOT EXISTS albums(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS album_items(album_id TEXT NOT NULL,asset_id INTEGER NOT NULL,PRIMARY KEY(album_id,asset_id)); CREATE TABLE IF NOT EXISTS shared_items(ref TEXT PRIMARY KEY,asset_id INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS album_contrib(album_id TEXT NOT NULL,asset_id INTEGER NOT NULL,user_id TEXT NOT NULL,PRIMARY KEY(album_id,asset_id));')
             if 'cover_id' not in [row[1] for row in self.db.execute('PRAGMA table_info(albums)')]:
                 self.db.execute('ALTER TABLE albums ADD COLUMN cover_id INTEGER')
             if 'favorite' not in [row[1] for row in self.db.execute('PRAGMA table_info(assets)')]:

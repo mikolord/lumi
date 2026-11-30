@@ -37,7 +37,7 @@
   const row = (action, name, label, more = false, danger = false) => `<button class="photo-context-row${danger ? ' destructive' : ''}" data-action="${action}">${icon(name)}<span>${label}</span>${more ? '<span class="photo-context-chevron">›</span>' : ''}</button>`;
   const indexForCover=()=>state?.indices.length===1?state.indices[0]:-1;
   function renderMain() {
-    if(state?.indices.some(i=>window.PhotoVault?.state(i)==='shared')){panel.innerHTML='<p class="photo-context-heading">Общий альбом · только просмотр</p>'+row('share','share','Поделиться и сохранить')+row('slideshow','slideshow','Начать слайд-шоу');return;}
+    if(state?.indices.some(i=>window.PhotoVault?.state(i)==='shared')){const rights=window.PhotoManage?.sharedRights?.(state.indices)||{role:'viewer',remove:false};panel.innerHTML='<p class="photo-context-heading">Общий альбом · '+({viewer:'только просмотр',contributor:'вы участник',editor:'вы редактор'}[rights.role]||'только просмотр')+'</p>'+row('share','share','Поделиться и сохранить')+row('slideshow','slideshow','Начать слайд-шоу')+(rights.remove?'<div class="photo-context-divider"></div>'+row('shared-remove','trash','Убрать из альбома',false,true):'');return;}
 
     const items = state.indices, trashed = items.length > 0 && items.every(i => deleted.has(i)), hidden = items.length > 0 && items.every(i => hiddenItems.has(i));
     const allFavorite = items.length > 0 && items.every(i => favorites.has(i));
@@ -48,6 +48,7 @@
     </div><div class="photo-context-divider"></div>
     ${state.viewerMenu ? '' : state.bulk ? row('select-all', 'photos', chosen.size === getSelectionItems().length ? 'Снять выделение' : 'Выбрать всё') : row('share', 'share', 'Поделиться')}
     ${state.viewerMenu ? '' : row('favorite', allFavorite ? 'unfavorite' : 'heart', allFavorite ? 'Удалить<br>из Избранного' : 'В Избранное')}
+    ${window.PhotoManage?.shareLink&&window.PHOTO_ACCOUNT?.id?row('link','share','Поделиться ссылкой'):''}
     ${row('save','share','Сохранить фото и видео')}
     ${state.bulk || state.viewerMenu ? row('slideshow', 'slideshow', 'Начать слайд-шоу') : ''}
     <div class="photo-context-divider"></div>
@@ -269,6 +270,8 @@
       else startSelectedViewer(indices, true);
       return;
     }
+    if (action === 'shared-remove') { await closeMenu(); window.PhotoManage.removeShared(indices); return; }
+    if (action === 'link') { await closeMenu(); window.PhotoManage.shareLink(indices); return; }
     if (action === 'share' || action === 'save') {
       const opened = state;
       if(action==='save'&&!navigator.share){

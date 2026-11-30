@@ -16,9 +16,10 @@ import threading
 from vault import Vault, VaultError
 from accounts import ACCOUNT_SECONDS, PHOTO_EXT, VIDEO_EXT
 from users import Accounts
+from sharelinks import ShareLinks
 import ipaddress
 import tempfile
-from urllib.parse import unquote
+from urllib.parse import unquote, quote
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -29,6 +30,8 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         if self.command in ('GET','HEAD') and urlsplit(self.path).path in ('/','/index.html','/boot.js','/sw.js','/VERSION'):
             self.send_header('Cache-Control','no-cache, must-revalidate')
+        if getattr(self,'_share_public',False):
+            self.send_header('X-Robots-Tag','noindex, nofollow');self.send_header('Referrer-Policy','no-referrer')
         super().end_headers()
 
     def handle_one_request(self):
@@ -56,7 +59,7 @@ class Handler(SimpleHTTPRequestHandler):
         secure = '; Secure' if self.app_origin().startswith('https://') else ''
         return f'{self.vault.cookie_name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={300 if token else 0}{secure}'
 
-    def json_response(self, payload, status=200, token=None, account_token=None, csrf_token=None):
+    def json_response(self, payload, status=200, token=None, account_token=None, csrf_token=None, cookie=None):
         if self.accounts and account_token is not None:
             csrf_token=self.accounts.csrf_token(account_token) if account_token else ''
         if csrf_token is not None and isinstance(payload,dict):payload=dict(payload,csrf=csrf_token)
@@ -66,6 +69,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', str(len(data)))
         self.send_header('X-Content-Type-Options', 'nosniff')
+        if cookie:self.send_header('Set-Cookie',cookie)
         if token is not None:
             self.send_header('Set-Cookie', self.session_cookie(token))
         if account_token is not None:
@@ -120,6 +124,23 @@ class Handler(SimpleHTTPRequestHandler):
         if self.accounts:
             self.user,self.vault,self.importer=self.accounts.context(self.account_token());self.accounts.touch_session(self.account_token(),self.headers.get('User-Agent',''))
 
+    def get_shares(self):
+        with self.accounts.control.lock:
+            if not hasattr(self.accounts,'shares'):self.accounts.shares=ShareLinks(self.accounts)
+            return self.accounts.shares
+
+    def share_cookie(self,shares,link_token):
+        try:
+            cookie=SimpleCookie(self.headers.get('Cookie','')).get(shares.cookie_name(shares.parse(link_token)))
+            return cookie.value if cookie else ''
+        except VaultError:raise
+        except Exception:return ''
+
+    def share_set_cookie(self,shares,link_token,value):
+        if not value:return None
+        secure='; Secure' if self.app_origin().startswith('https://') else ''
+        return f'{shares.cookie_name(shares.parse(link_token))}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200{secure}'
+
     def library_response(self):
         return self.accounts.library_state(self.account_token(),self.token()) if self.accounts else self.vault.library(self.token())
 
@@ -141,6 +162,12 @@ class Handler(SimpleHTTPRequestHandler):
 
     def upload(self):
         self.bind_user()
+        self.share_target=None
+        target=self.headers.get('X-Share-Album','')
+        if target:
+            owner,_,album=target.partition(':')
+            self.vault,self.importer=self.accounts.contributor_library(self.account_token(),owner,album)
+            self.share_target=(owner,album)
         with self.vault.upload_lock:self.upload_file()
 
     def upload_file(self):
@@ -195,11 +222,24 @@ class Handler(SimpleHTTPRequestHandler):
         finally:
             target.close()
             with self.vault.operation_lock:path.unlink(missing_ok=True)
+        if getattr(self,'share_target',None):self.accounts.contribute(self.account_token(),self.share_target[0],self.share_target[1],index)
         self.json_response(dict(id=index,duplicate=duplicate))
 
     def do_POST(self):
         if not self.vault:
             self.json_response(dict(error='Server protection unavailable'),503);return
+        unlock=re.fullmatch(r'/api/share/([A-Za-z0-9_.\-]{10,80})/unlock',urlsplit(self.path).path)
+        if unlock and self.accounts:
+            try:
+                if not self.origin() or not self.origin_allowed():raise VaultError('Запрос с другого сайта запрещён.',403)
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<size<=4096:raise VaultError('Некорректный запрос.',413)
+                body=json.loads(self.rfile.read(size));shares=self.get_shares()
+                value=shares.unlock(unlock[1],body.get('password') if isinstance(body,dict) else None,self.client_address[0])
+                self.json_response(dict(ok=True),cookie=self.share_set_cookie(shares,unlock[1],value))
+            except VaultError as error:self.json_response(dict(error=error.message),error.status)
+            except (ValueError,TypeError,KeyError):self.json_response(dict(error='Некорректный запрос.'),400)
+            return
         if self.accounts:
             if self.origin() and not self.origin_allowed():
                 self.json_response(dict(error='Запрос с другого сайта запрещён.'),403);return
@@ -269,8 +309,12 @@ class Handler(SimpleHTTPRequestHandler):
                     self.importer.finish();self.json_response(a.status(self.account_token()));return
                 if path=='/api/albums/action':
                     self.vault.album_action(body,self.token());self.json_response(self.library_response());return
+                if path in ('/api/links/create','/api/links/update','/api/links/delete'):
+                    shares=self.get_shares();self.json_response(getattr(shares,path.rsplit('/',1)[1])(self.account_token(),body));return
                 if path=='/api/albums/share':
-                    self.json_response(a.set_grants(self.account_token(),body.get('id'),body.get('users')));return
+                    self.json_response(a.set_grants(self.account_token(),body.get('id'),body.get('members') if 'members' in body else body.get('users')));return
+                if path=='/api/albums/shared':
+                    self.json_response(a.shared_action(self.account_token(),body));return
                 if path in ('/api/editor/save','/api/editor/restore'):
                     index=body.get('index')
                     if type(index) is not int:raise VaultError('Неверная фотография.')
@@ -314,6 +358,11 @@ class Handler(SimpleHTTPRequestHandler):
     def api_get(self):
         path=urlsplit(self.path).path
         try:
+            public=re.fullmatch(r'/api/share/([A-Za-z0-9_.\-]{10,80})',path)
+            if public and self.accounts:
+                self._share_public=True;shares=self.get_shares()
+                data,value=shares.view(public[1],self.share_cookie(shares,public[1]))
+                self.json_response(data,cookie=self.share_set_cookie(shares,public[1],value));return True
             if self.accounts and path=='/api/assets/upload-status':
                 self.bind_user();key=parse_qs(urlsplit(self.path).query).get('key',[''])[0]
                 with self.vault.lock:row=self.vault.db.execute('SELECT asset_id,duplicate FROM upload_receipts WHERE key=?',(key,)).fetchone()
@@ -340,6 +389,8 @@ class Handler(SimpleHTTPRequestHandler):
                     from vault import unb64
                     key=hmac.new(unb64(self.accounts.control._setting('csrf_secret')),('lumi-thumbnail-v1|'+self.user['id']).encode(),hashlib.sha256).digest()
                     self.json_response(dict(owner=self.user['id'],tag=tag,key=base64.b64encode(key).decode()));return True
+                if path=='/api/links':
+                    self.json_response(self.get_shares().list(self.account_token()));return True
                 if path=='/api/account/sessions':
                     self.json_response(dict(sessions=self.accounts.sessions(self.account_token())));return True
                 if path=='/api/admin/updates':
@@ -369,7 +420,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if path=='/api/albums/people':
                     with self.accounts.control.lock:
                         people=[dict(row) for row in self.accounts.control.db.execute('SELECT id,name,login FROM users WHERE id!=? AND disabled=0',(self.user['id'],))]
-                        grants=[dict(row) for row in self.accounts.control.db.execute('SELECT album_id,user_id FROM album_grants WHERE owner_id=?',(self.user['id'],))]
+                        grants=[dict(row) for row in self.accounts.control.db.execute('SELECT album_id,user_id,role FROM album_grants WHERE owner_id=?',(self.user['id'],))]
                     self.json_response(dict(users=people,grants=grants));return True
                 if path=='/api/storage':
                     usage=shutil.disk_usage(self.vault.directory);used=self.vault.usage();quota=self.user['quota']
@@ -387,7 +438,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_HEAD(self):
         if not self.api_get():super().do_HEAD()
 
-    def serve_media(self, path):
+    def serve_media(self, path, attachment=None):
         size = path.stat().st_size
         start, end, partial = 0, size - 1, False
         header = self.headers.get('Range')
@@ -413,6 +464,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header('Content-Type', mimetypes.guess_type(path.name)[0] or 'application/octet-stream')
         self.send_header('Content-Length', str(self._range_remaining))
         self.send_header('Accept-Ranges', 'bytes')
+        if attachment:self.send_header('Content-Disposition',"attachment; filename*=UTF-8''"+quote(attachment))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         if partial:
@@ -422,6 +474,25 @@ class Handler(SimpleHTTPRequestHandler):
 
     def send_head(self):
         self._range_remaining = None
+        route0 = urlsplit(self.path).path
+        if self.accounts and re.fullmatch(r'/s/[A-Za-z0-9_.\-]{10,80}',route0):
+            self._share_public=True;self.path='/share.html'
+        elif self.accounts and route0 in ('/share.html','/share.js','/share.css'):self._share_public=True
+        shared_media=re.fullmatch(r'/media/share/([A-Za-z0-9_.\-]{10,80})/(\d+)/(thumbnail|preview|original)',route0)
+        if self.accounts and shared_media:
+            self._share_public=True
+            try:
+                shares=self.get_shares();path,found,row=shares.media(shared_media[1],self.share_cookie(shares,shared_media[1]),int(shared_media[2]),shared_media[3])
+                if shared_media[3]=='thumbnail':
+                    owner=shares._row(shared_media[1])[1];library,_=self.accounts.library(owner)
+                    data=shares.thumbnail(path,int(shared_media[2]),library.directory)
+                    self.send_response(200);self.send_header('Content-Type','image/jpeg');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','private, max-age=600');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();return BytesIO(data)
+                name=f"lumi-{shared_media[2]}{path.suffix}" if 'download' in parse_qs(urlsplit(self.path).query,keep_blank_values=True) and row['download'] else None
+                return self.serve_media(path,name)
+            except VaultError as error:
+                self.send_error(error.status,'Not found' if error.status==404 else 'Access denied');return None
+            except OSError:
+                self.send_error(404,'Not found');return None
         if self.vault:
             path = Path(self.translate_path(self.path)).resolve()
             route = urlsplit(self.path).path

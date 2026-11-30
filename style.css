@@ -852,3 +852,5 @@ html::-webkit-scrollbar,body::-webkit-scrollbar,#collectionScreen::-webkit-scrol
   /* The navigation column stays put while the photos are selected. */
   .selection-mode .bottom,.selection-mode .bottom>*{opacity:1;visibility:visible;pointer-events:auto;transform:none}
 }
+
+.manage-member{display:flex;align-items:center;gap:10px;padding:10px 14px;background:var(--manage-group);border-radius:16px;margin-bottom:8px}.manage-member .manage-checkbox{flex:1;min-width:0}.manage-member .manage-checkbox span{overflow-wrap:anywhere}.manage-member select{width:auto;max-width:44%;padding:8px 10px;border-radius:12px;border:1px solid #8884;background:#8881;color:inherit;font:inherit;font-size:15px}

@@ -162,7 +162,7 @@ class Updates:
         if not isinstance(manifest.get('sha256'),str) or hashlib.sha256(data).hexdigest()!=manifest['sha256']:raise VaultError('Проверка пакета не пройдена.',502)
         from io import BytesIO
         destination=self.home/'releases'/(tag+'-'+secrets.token_hex(6));destination.mkdir(parents=True,mode=0o700)
-        required={'server.py','vault.py','accounts.py','users.py','people.py','resource_monitor.py','updates.py','requirements.txt','VERSION','RUNTIME','index.html','boot.js','app.js','style.css','sw.js','manifest.webmanifest','faces/metrics.py','editor.py','immich_import.py'}
+        required={'server.py','vault.py','accounts.py','users.py','people.py','resource_monitor.py','updates.py','requirements.txt','VERSION','RUNTIME','index.html','boot.js','app.js','style.css','sw.js','manifest.webmanifest','faces/metrics.py','editor.py','immich_import.py','sharelinks.py','share.html'}
         seen=set();total=0
         with tarfile.open(fileobj=BytesIO(data),mode='r:gz') as archive:
             for member in archive:
@@ -177,7 +177,7 @@ class Updates:
                 with target.open('xb') as output:output.write(source.read())
                 seen.add(member.name)
         if not required.issubset(seen) or (destination/'VERSION').read_text().strip()!=tag[1:]:raise VaultError('Пакет неполный.',502)
-        check="from pathlib import Path; [compile(p.read_text(encoding='utf-8'),str(p),'exec') for p in Path('.').rglob('*.py')]; import server,people,users,editor,resource_monitor,updates"
+        check="from pathlib import Path; [compile(p.read_text(encoding='utf-8'),str(p),'exec') for p in Path('.').rglob('*.py')]; import server,people,users,editor,resource_monitor,updates,sharelinks"
         subprocess.run([sys.executable,'-B','-c',check],cwd=destination,check=True,capture_output=True,timeout=20)
         self.save(phase='ready',downloaded=tag,slot=destination.name,message='Обновление скачано и проверено')
 

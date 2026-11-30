@@ -102,9 +102,10 @@
     sheet.querySelector('form').onsubmit=e=>{e.preventDefault();const body=Object.fromEntries(new FormData(e.target));body.id=user.id;if(body.confirmLogin!==user.login){error('Логин не совпадает.');return;}attempt(async()=>{await api(own?'/api/account/delete':'/api/admin/users/delete',body);if(own){location.reload();return;}await users();toast('Аккаунт удалён');},'Удаляем аккаунт…');};
   }
   function albumPage(){
-    page('Мои альбомы',`<form id="newAlbum"><label>Название альбома<input name="name" required maxlength="80"></label><button type="submit">Создать альбом</button></form><div class="manage-albums">${albums.filter(a=>!a.shared).map(a=>`<article><strong>${esc(a.name)}</strong><small>${a.indices.length} объектов</small><button data-content-album="${a.id}">Содержимое</button><button data-share-album="${a.id}">Настроить доступ</button><button data-remove-album="${a.id}" class="manage-danger">Удалить альбом</button></article>`).join('')}</div><p>Удаление альбома сохраняет фотографии в медиатеке. Общие альбомы доступны получателям только для просмотра.</p>`);
+    page('Мои альбомы',`<form id="newAlbum"><label>Название альбома<input name="name" required maxlength="80"></label><button type="submit">Создать альбом</button></form><div class="manage-albums">${albums.filter(a=>!a.shared).map(a=>`<article><strong>${esc(a.name)}</strong><small>${a.indices.length} объектов</small><button data-content-album="${a.id}">Содержимое</button><button data-share-album="${a.id}">Настроить доступ</button><button data-link-album="${a.id}">Поделиться ссылкой</button><button data-remove-album="${a.id}" class="manage-danger">Удалить альбом</button></article>`).join('')}</div><p>Удаление альбома сохраняет фотографии в медиатеке. Общие альбомы доступны получателям только для просмотра.</p>`);
     sheet.querySelector('form').onsubmit=e=>{e.preventDefault();const name=new FormData(e.target).get('name');attempt(async()=>{window.PhotoVault.apply(await api('/api/albums/action',{action:'create',name}));albumPage();});};
     sheet.querySelectorAll('[data-content-album]').forEach(button=>button.onclick=()=>contents(button.dataset.contentAlbum));
+    sheet.querySelectorAll('[data-link-album]').forEach(button=>button.onclick=()=>linkCreate({kind:'album',album:button.dataset.linkAlbum,name:albums.find(a=>a.id===button.dataset.linkAlbum)?.name||''}));
     sheet.querySelectorAll('[data-share-album]').forEach(button=>button.onclick=()=>attempt(()=>sharing(button.dataset.shareAlbum)));
     sheet.querySelectorAll('[data-remove-album]').forEach(button=>button.onclick=()=>{const id=button.dataset.removeAlbum;page('Удалить альбом?','<p>Фотографии останутся в медиатеке. Общий доступ к этому альбому прекратится.</p><button id="confirmAlbumDelete" class="manage-danger">Удалить альбом</button>');sheet.querySelector('#confirmAlbumDelete').onclick=()=>attempt(async()=>{window.PhotoVault.apply(await api('/api/albums/action',{action:'delete',id}));albumPage();});});
   }
@@ -132,8 +133,100 @@
   }
   async function sharing(id){
     const data=await api('/api/albums/people'),album=albums.find(a=>a.id===id);
-    page('Доступ к альбому',`<p>${esc(album.name)}. Выбранные пользователи увидят только фотографии этого альбома. Скрытые и удалённые файлы не передаются.</p><form>${data.users.map(user=>`<label class="manage-checkbox"><input type="checkbox" name="user" value="${user.id}" ${data.grants.some(g=>g.album_id===id&&g.user_id===user.id)?'checked':''}> ${esc(user.name)} · ${esc(user.login)}</label>`).join('')||'<p>Других пользователей пока нет.</p>'}<button type="submit">Сохранить доступ</button></form>`);
-    sheet.querySelector('form').onsubmit=e=>{e.preventDefault();const selected=new FormData(e.target).getAll('user');attempt(async()=>{await api('/api/albums/share',{id,users:selected});albumPage();});};
+    const grant=uid=>data.grants.find(g=>g.album_id===id&&g.user_id===uid);
+    const member=user=>{const g=grant(user.id);return `<div class="manage-member"><label class="manage-checkbox"><input type="checkbox" name="user" value="${user.id}" ${g?'checked':''}> <span>${esc(user.name)} · ${esc(user.login)}</span></label><select name="role:${user.id}" aria-label="Права: ${esc(user.name)}">${Object.entries(roleNames).map(([r,t])=>`<option value="${r}" ${(g?.role||'viewer')===r?'selected':''}>${t}</option>`).join('')}</select></div>`;};
+    page('Доступ к альбому',`<p>${esc(album.name)}. Участники видят только фотографии этого альбома. Скрытые и удалённые файлы не передаются.</p><form>${data.users.map(member).join('')||'<p>Других пользователей пока нет.</p>'}<p class="manage-footnote"><b>Зритель</b> — смотрит и скачивает. <b>Участник</b> — ещё добавляет свои фото и видео (они займут твоё место) и убирает только свои. <b>Редактор</b> — ещё убирает любые файлы, меняет название и обложку альбома.</p><button type="submit">Сохранить доступ</button></form>`);
+    sheet.querySelector('form').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target),members=f.getAll('user').map(user=>({user,role:f.get('role:'+user)||'viewer'}));attempt(async()=>{await api('/api/albums/share',{id,members});albumPage();});};
+  }
+  // ---- shared album roles -------------------------------------------------
+  const roleNames={viewer:'Зритель',contributor:'Участник',editor:'Редактор'};
+  const sharedAlbum=name=>albums.find(a=>a.shared&&'album:'+a.id===name);
+  const sharedOf=index=>albums.find(a=>a.shared&&a.indices.includes(index));
+  const sharedCall=async(album,body)=>{await api('/api/albums/shared',{owner:album.owner,album:album.albumId,...body});await window.PhotoVault.refresh();};
+  function sharedRows(name){
+    const a=sharedAlbum(name);if(!a)return [];const rows=[];
+    if(a.role!=='viewer')rows.push(['shared-add','Добавить фото и видео']);
+    if(a.role==='editor')rows.push(['shared-rename','Переименовать альбом']);
+    rows.push(['shared-leave','Покинуть альбом']);return rows;
+  }
+  function sharedRights(indices){
+    const owners=[...new Set(indices.map(i=>sharedOf(i)).filter(Boolean))];if(owners.length!==1)return {role:'viewer',remove:false};
+    const a=owners[0];return {role:a.role,remove:a.role==='editor'||(a.role==='contributor'&&indices.every(i=>a.mineIndices?.includes(i)))};
+  }
+  function removeShared(indices){
+    const a=indices.map(sharedOf).find(Boolean);if(!a)return;
+    if(!confirm('Убрать выбранные файлы из общего альбома? В библиотеке владельца они останутся.'))return;
+    page('Убираем…','<div class="manage-loading"><span class="manage-spinner"></span>Обновляем альбом…</div>');
+    sharedCall(a,{action:'remove',indices}).then(()=>{busy=false;close();toast('Убрано из альбома');}).catch(e=>{busy=false;toast(e.message,true);close();});
+  }
+  function sharedAction(name,action){
+    const a=sharedAlbum(name);if(!a)return;
+    if(action==='add'){
+      page('Добавить в «'+a.name+'»',`<p class="manage-footnote">Файлы сохранятся в медиатеке владельца (${esc(a.ownerName)}) и займут его место. Убрать из альбома можно только свои файлы${a.role==='editor'?', а редактор убирает любые':''}.</p><form><label class="manage-file-picker">Выбрать фото и видео<input name="file" type="file" accept="image/*,video/*" multiple required></label><button type="submit">Загрузить</button></form>`);
+      sheet.querySelector('form').onsubmit=e=>{e.preventDefault();const files=[...e.target.elements.file.files];if(!files.length)return;
+        attempt(async()=>{let done=0;const failed=[],label=sheet.querySelector('.manage-pending span:last-child');
+          for(const file of files){label.textContent='Загружаем '+(done+1)+' из '+files.length+'…';
+            try{const headers=await window.PhotoAccount.headers();const r=await fetch('/api/assets/upload',{method:'POST',credentials:'same-origin',headers:{...headers,'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(file.name||'file'),'X-Share-Album':a.owner+':'+a.albumId},body:file});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'Не удалось загрузить '+file.name);}catch(err){failed.push(err.message);}
+            done++;}
+          await window.PhotoVault.refresh();
+          if(failed.length){error(failed.length+' из '+files.length+' не загружено: '+failed[0]);return;}
+          busy=false;await close();toast('Добавлено файлов: '+files.length);},'Загружаем…');};
+    }else if(action==='rename'){
+      page('Переименовать альбом',`<form><div class="manage-form-group"><label>Название<input name="name" required maxlength="80" value="${esc(a.name)}"></label></div><button type="submit">Сохранить</button></form>`);
+      sheet.querySelector('form').onsubmit=e=>{e.preventDefault();const value=new FormData(e.target).get('name');attempt(async()=>{await sharedCall(a,{action:'rename',name:value});busy=false;await close();toast('Название обновлено');});};
+    }else if(action==='leave'){
+      if(!confirm('Покинуть альбом «'+a.name+'»? Доступ можно вернуть только по приглашению владельца.'))return;
+      page('Выходим…','<div class="manage-loading"><span class="manage-spinner"></span>Секунду…</div>');
+      sharedCall(a,{action:'leave'}).then(()=>{busy=false;close();toast('Вы покинули альбом');}).catch(e=>{busy=false;toast(e.message,true);close();});
+    }
+  }
+  // ---- public links -------------------------------------------------------
+  const linkModes={forever:'Бессрочная',timed:'На время',once:'Разовая'};
+  const linkStates={active:'Действует',expired:'Истекла',used:'Использована',revoked:'Отозвана'};
+  const ttlOptions=[[3600,'1 час'],[86400,'1 день'],[7*86400,'7 дней'],[30*86400,'30 дней'],[365*86400,'1 год']];
+  const linkWhen=value=>new Date(value*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+  const linkUrl=link=>location.origin+link.url;
+  async function copyLink(text){
+    try{await navigator.clipboard.writeText(text);}catch{const area=document.createElement('textarea');area.value=text;area.style.cssText='position:fixed;opacity:0';document.body.append(area);area.select();let ok=false;try{ok=document.execCommand('copy');}catch{}area.remove();if(!ok)throw new Error('Не получилось скопировать. Выдели ссылку и скопируй вручную.');}
+    toast('Ссылка скопирована');
+  }
+  function linkSummary(link){
+    const parts=[linkModes[link.mode]];
+    if(link.mode==='timed'&&link.expires)parts[0]=(link.state==='expired'?'Истекла ':'До ')+linkWhen(link.expires);
+    if(link.password)parts.push('пароль');if(link.download)parts.push('скачивание');
+    return parts.join(' · ');
+  }
+  async function linksPage(){
+    page('Ссылки для доступа','<div class="manage-loading"><span class="manage-spinner"></span>Загружаем ссылки…</div>');
+    const revision=pageRevision,data=await api('/api/links');if(revision!==pageRevision)return;
+    const rows=data.links.map(link=>`<button type="button" class="manage-person" data-link="${esc(link.id)}"><span class="manage-person-body"><span class="manage-person-heading"><strong>${esc(link.title)}</strong><em class="${link.state==='active'?'':'is-disabled'}">${linkStates[link.state]}</em></span><small>${esc(linkSummary(link))} · открытий: ${link.views}</small></span><span aria-hidden="true">›</span></button>`).join('');
+    page('Ссылки для доступа',`<p class="manage-footnote">Любой, у кого есть ссылка, сможет посмотреть выбранные фото, видео или альбом без входа в аккаунт. Ссылку можно отозвать в любой момент.</p>${rows?`<div class="manage-group manage-users">${rows}</div>`:'<p class="manage-footnote">Ссылок пока нет. Открой фото, видео или альбом и выбери «Поделиться ссылкой».</p>'}`);
+    sheet.querySelectorAll('[data-link]').forEach(button=>button.onclick=()=>attempt(async()=>linkDetail(data.links.find(l=>l.id===button.dataset.link),linksPage)));
+  }
+  function linkCreate(target){
+    const n=target.indices?.length||0,word=n%10===1&&n%100!==11?'файл':n%10>1&&n%10<5&&(n%100<10||n%100>20)?'файла':'файлов';
+    const title=target.kind==='album'?`Ссылка на альбом «${target.name}»`:n===1?'Ссылка на файл':`Ссылка на ${n} ${word}`;
+    page(title,`<form id="linkForm"><p class="manage-section-caption">СРОК ДЕЙСТВИЯ</p><div class="manage-form-group manage-delete-options"><label><input type="radio" name="mode" value="forever" checked> Бессрочная</label><label><input type="radio" name="mode" value="timed"> На время<select name="ttl" aria-label="Срок">${ttlOptions.map(([s,t],i)=>`<option value="${s}" ${i===2?'selected':''}>${t}</option>`).join('')}</select></label><label><input type="radio" name="mode" value="once"> Разовая — откроется только на первом устройстве</label></div><p class="manage-section-caption">ЗАЩИТА</p><div class="manage-form-group"><label>Пароль (необязательно)<input name="password" type="password" autocomplete="new-password" minlength="4" maxlength="256" placeholder="Без пароля"></label></div><div class="manage-group manage-delete-options"><label class="manage-checkbox"><input type="checkbox" name="download"> Разрешить скачивать оригиналы</label></div><p class="manage-footnote">Ссылка откроется по тому же адресу, по которому ты зашёл(ла) сейчас. Чтобы её могли открыть из интернета, открой Lumi по внешнему HTTPS-адресу. Скрытые и удалённые файлы по ссылке не передаются.</p><button type="submit">Создать ссылку</button></form>`);
+    const form=sheet.querySelector('#linkForm'),select=form.elements.ttl;select.style.cssText='width:auto;margin-left:auto;padding:6px 8px';
+    select.onfocus=()=>{form.elements.mode.value='timed';};
+    form.onsubmit=e=>{e.preventDefault();const f=new FormData(form),body={kind:target.kind,mode:f.get('mode'),password:f.get('password')||'',download:f.get('download')==='on'};
+      if(target.kind==='album')body.album=target.album;else body.indices=target.indices;if(body.mode==='timed')body.ttl=Number(f.get('ttl'));
+      attempt(async()=>{const {link}=await api('/api/links/create',body);await linkDetail(link,close);},'Создаём ссылку…');};
+  }
+  async function linkDetail(link,back){
+    const url=linkUrl(link),active=link.state==='active';
+    page(link.title,`<p class="manage-section-caption">ССЫЛКА</p><div class="manage-form-group"><label>${esc(linkStates[link.state])} · ${esc(linkSummary(link))}<input id="linkUrl" readonly value="${esc(url)}" aria-label="Адрес ссылки"></label></div><div class="manage-group manage-delete-options">${active?'<button type="button" id="linkCopy" style="width:100%;border-radius:0;background:transparent">Скопировать ссылку</button>':''}${active&&navigator.share?'<button type="button" id="linkShare" style="width:100%;border-radius:0;background:transparent">Отправить…</button>':''}</div><p class="manage-footnote">Открытий: ${link.views}${link.last?' · последнее '+esc(linkWhen(link.last)):''}.${link.mode==='once'&&link.state==='used'?' Разовая ссылка уже открыта на одном устройстве.':''}</p>${active?`<p class="manage-section-caption">НАСТРОЙКИ</p><form id="linkEdit"><div class="manage-form-group"><label>${link.password?'Новый пароль (оставь пустым, чтобы не менять)':'Пароль'}<input name="password" type="password" autocomplete="new-password" minlength="4" maxlength="256" placeholder="${link.password?'••••••':'Без пароля'}"></label></div><div class="manage-group manage-delete-options"><label class="manage-checkbox"><input type="checkbox" name="download" ${link.download?'checked':''}> Разрешить скачивать оригиналы</label>${link.password?'<label class="manage-checkbox"><input type="checkbox" name="removePassword"> Убрать пароль</label>':''}</div>${link.mode!=='once'?`<p class="manage-section-caption">ПРОДЛИТЬ</p><div class="manage-form-group"><label>Новый срок от сейчас<select name="ttl" style="padding:10px;border-radius:12px;background:#8881;color:inherit;border:1px solid #8884;font-size:16px"><option value="">Не менять</option>${ttlOptions.map(([s,t])=>`<option value="${s}">${t}</option>`).join('')}</select></label></div>`:''}<button type="submit">Сохранить</button></form>`:''}<div style="height:12px"></div>${active?'<button type="button" id="linkRevoke" class="manage-danger">Отозвать ссылку</button>':'<button type="button" id="linkDelete" class="manage-danger">Удалить из списка</button>'}<button type="button" id="linkBack" style="margin-top:10px;width:100%">Все ссылки</button>`);
+    const input=sheet.querySelector('#linkUrl');input.onfocus=()=>input.select();
+    sheet.querySelector('#linkCopy')?.addEventListener('click',()=>copyLink(url).catch(e=>error(e.message)));
+    sheet.querySelector('#linkShare')?.addEventListener('click',()=>navigator.share({title:link.title,url}).catch(()=>{}));
+    sheet.querySelector('#linkBack').onclick=()=>attempt(async()=>linksPage());
+    const edit=sheet.querySelector('#linkEdit');
+    if(edit)edit.onsubmit=e=>{e.preventDefault();const f=new FormData(edit),body={id:link.id,download:f.get('download')==='on'};
+      if(f.get('removePassword')==='on')body.password='';else if(f.get('password'))body.password=f.get('password');
+      if(f.get('ttl'))body.ttl=Number(f.get('ttl'));
+      attempt(async()=>{const {link:updated}=await api('/api/links/update',body);toast('Настройки ссылки сохранены');await linkDetail(updated,back);});};
+    sheet.querySelector('#linkRevoke')?.addEventListener('click',()=>{if(!confirm('Отозвать ссылку? По ней больше нельзя будет открыть файлы.'))return;attempt(async()=>{await api('/api/links/update',{id:link.id,revoke:true});toast('Ссылка отозвана');await linksPage();});});
+    sheet.querySelector('#linkDelete')?.addEventListener('click',()=>attempt(async()=>{await api('/api/links/delete',{id:link.id});await linksPage();}));
   }
   function pickAlbum(indices){
     page('Добавить в альбом',albums.filter(a=>!a.shared).map(a=>`<button class="manage-album-choice" data-pick="${a.id}">${esc(a.name)}</button>`).join('')+'<button id="pickCreate">Создать альбом</button>');
@@ -161,7 +254,7 @@
     }catch(e){if(sheet.dataset.view==='pair-scan')sheet.querySelector('#pairStatus').textContent='Не удалось открыть камеру. Разреши доступ или вставь содержимое QR-кода.';}
   }
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera();});
-  async function open(which){try{if(which==='devices'){await devices();return;}if(which==='metrics'||which==='updates'){window.PhotoSystem.open(which);return;}if(which==='users')await users();else if(which==='upload')upload();else if(which==='password')password();else if(which==='protection-disable')removeProtection();else if(which==='passkey-remove')removeProtection(true);else if(which==='delete-account')await deleteUser(window.PHOTO_ACCOUNT,true);else if(which==='immich')await immich();else albumPage();}catch(e){toast(e.message);}}
+  async function open(which){try{if(which==='devices'){await devices();return;}if(which==='metrics'||which==='updates'){window.PhotoSystem.open(which);return;}if(which==='users')await users();else if(which==='upload')upload();else if(which==='password')password();else if(which==='protection-disable')removeProtection();else if(which==='passkey-remove')removeProtection(true);else if(which==='delete-account')await deleteUser(window.PHOTO_ACCOUNT,true);else if(which==='immich')await immich();else if(which==='links')await linksPage();else albumPage();}catch(e){toast(e.message);}}
   function viewerRights(index){const shared=window.PhotoVault.state(index)==='shared';for(const id of ['favorite','trash','edit'])document.querySelector('#'+id).disabled=shared;}
   function uploadAlbumCover(name){
     const album=albums.find(a=>'album:'+a.id===name&&!a.shared);if(!album&&name!=='Избранное')return;
@@ -170,7 +263,7 @@
   }
   function coverAlbum(index){if(screen==='collectionScreen'&&collectionName==='Избранное'&&getCollectionItems(collectionName).includes(index)&&window.PhotoVault.state(index)==='public')return {system:true,name:collectionName};return screen==='collectionScreen'?albums.find(album=>'album:'+album.id===collectionName&&!album.shared&&album.indices.includes(index)&&window.PhotoVault.state(index)==='public'):null;}
   async function setCover(index){const album=coverAlbum(index);if(!album)throw new Error('Обложку можно выбрать внутри своего альбома.');window.PhotoVault.apply(await api('/api/albums/action',album.system?{action:'system-cover',name:album.name,index}:{action:'cover',id:album.id,index}));toast('Обложка альбома обновлена');}
-  window.PhotoManage={uploadAlbumCover,canUploadAlbumCover:name=>name==='Избранное'||albums.some(a=>'album:'+a.id===name&&!a.shared),coverIndex:name=>albums.find(a=>'album:'+a.id===name)?.cover,open,pickAlbum,updateAlbums,albumItems,albumTitle,viewerRights,canSetCover:index=>!!coverAlbum(index),setCover};
+  window.PhotoManage={sharedRows,sharedRights,removeShared,sharedAction,shareLink:indices=>linkCreate({kind:'assets',indices:[...new Set(indices)]}),albumLink:id=>{const a=albums.find(x=>x.id===id&&!x.shared);if(a)linkCreate({kind:'album',album:a.id,name:a.name});},uploadAlbumCover,canUploadAlbumCover:name=>name==='Избранное'||albums.some(a=>'album:'+a.id===name&&!a.shared),coverIndex:name=>albums.find(a=>'album:'+a.id===name)?.cover,open,pickAlbum,updateAlbums,albumItems,albumTitle,viewerRights,canSetCover:index=>!!coverAlbum(index),setCover};
   const addHome=document.createElement('button');addHome.id='libraryUploadHome';addHome.className='library-add-home';addHome.textContent='Добавить фото и видео';addHome.onclick=()=>open('upload');document.querySelector('#library').append(addHome);
   const empty=()=>addHome.classList.toggle('hidden',getVisibleLibraryItems().length>0);
   document.querySelector('#libraryUploadButton').onclick=()=>open('upload');

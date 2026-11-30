@@ -21,7 +21,7 @@ class UpdateTests(unittest.TestCase):
     def tearDown(self):self.temp.cleanup()
 
     def fixture(self,archive=None,sha=None):
-        files=[p for p in ROOT.iterdir() if p.is_file() and (p.suffix in ('.py','.js','.css') or p.name in ('VERSION','RUNTIME','requirements.txt','index.html','manifest.webmanifest'))]+[ROOT/'faces/metrics.py']
+        files=[p for p in ROOT.iterdir() if p.is_file() and (p.suffix in ('.py','.js','.css') or p.name in ('VERSION','RUNTIME','requirements.txt','index.html','share.html','manifest.webmanifest'))]+[ROOT/'faces/metrics.py']
         if archive is None:
             output=io.BytesIO()
             with tarfile.open(fileobj=output,mode='w:gz') as tar:

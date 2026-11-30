@@ -1,6 +1,6 @@
-importScripts('./thumbnail-cache.js?v=98');
-const CACHE='photo-design-v98';
-const CORE=['./','./index.html','./style.css?v=98','./app.js?v=98','./context-menu.js?v=98','./collections-ui.js?v=98','./boot.js?v=98','./account-client.js?v=98','./manage.js?v=98','./media-editor.js?v=98','./upload-queue.js?v=98','./vault-client.js?v=98','./trash-album.js?v=98','./system-ui.js?v=98','./people-ui.js?v=98','./jsQR.js?v=98','./album-ui.js?v=98','./timeline-ui.js?v=98','./thumbnail-cache.js?v=98','./sheet-gestures.js?v=98','./avatar-crop.js?v=98','./metadata.js?v=98','./manifest.webmanifest','./icons/lumi-180.png','./icons/lumi-192.png','./icons/lumi-512.png'];
+importScripts('./thumbnail-cache.js?v=100');
+const CACHE='photo-design-v100';
+const CORE=['./','./index.html','./style.css?v=100','./app.js?v=100','./context-menu.js?v=100','./collections-ui.js?v=100','./boot.js?v=100','./account-client.js?v=100','./manage.js?v=100','./media-editor.js?v=100','./upload-queue.js?v=100','./vault-client.js?v=100','./trash-album.js?v=100','./system-ui.js?v=100','./people-ui.js?v=100','./jsQR.js?v=100','./album-ui.js?v=100','./timeline-ui.js?v=100','./thumbnail-cache.js?v=100','./sheet-gestures.js?v=100','./avatar-crop.js?v=100','./metadata.js?v=100','./manifest.webmanifest','./icons/lumi-180.png','./icons/lumi-192.png','./icons/lumi-512.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(CORE)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('photo-design-')&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
 self.addEventListener('message',event=>{if(event.data?.type==='lumi-thumbnail-window'&&event.source?.id)updateThumbnailWindow(event.source.id,event.data.indices,event.data.visible);});

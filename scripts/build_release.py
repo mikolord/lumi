@@ -9,7 +9,7 @@ root=Path(__file__).resolve().parents[1];tag='v'+(root/'VERSION').read_text().st
 assert re.fullmatch(r'v\d+\.\d+\.\d+',tag)
 output=root.parent/'photo-releases'/tag;output.mkdir(parents=True,exist_ok=True)
 archive=output/('mira-photos-'+tag+'.tar.gz')
-files=[p for p in root.iterdir() if p.is_file() and (p.suffix in ('.py','.js','.css') or p.name in ('VERSION','RUNTIME','requirements.txt','index.html','manifest.webmanifest'))]
+files=[p for p in root.iterdir() if p.is_file() and (p.suffix in ('.py','.js','.css') or p.name in ('VERSION','RUNTIME','requirements.txt','index.html','share.html','manifest.webmanifest'))]
 files += [p for folder in ('assets','icons') for p in (root/folder).rglob('*') if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png','.webp','.svg','.mp4')]
 files.append(root/'faces/metrics.py')
 with tarfile.open(archive,'w:gz') as tar:
