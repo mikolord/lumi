@@ -98,6 +98,7 @@
     panel.setAttribute('aria-label', 'Действия с фотографией');
     suppressClickUntil = Date.now() + 650;
     image.src = photo(index);
+    image.style.objectFit = ''; image.style.width = ''; image.style.height = '';
     image.style.aspectRatio = `${original.naturalWidth || 1} / ${original.naturalHeight || 1}`;
     overlay.classList.remove('hidden');
     renderMain();
@@ -133,23 +134,24 @@
     const id = card.dataset.serverAlbum, info = window.PhotoManage?.albumMenu?.(id);
     if (!info) return;
     setFilterMenu(false);
-    const cover = card.querySelector('img');
-    state = { album: id, info, index: -1, indices: [], bulk: false, tile: card, focus: document.activeElement, overflow: document.body.style.overflow };
+    const cover = card.querySelector('img'), thumb = card.querySelector('.album-thumbnail') || card;
+    state = { album: id, info, card, index: -1, indices: [], bulk: false, tile: thumb, focus: document.activeElement, overflow: document.body.style.overflow };
     overlay.classList.remove('photo-context-bulk', 'photo-context-viewer');
     panel.style.removeProperty('--selection-menu-top');
     panel.style.removeProperty('--selection-menu-left');
     panel.setAttribute('aria-label', 'Действия с альбомом');
     suppressClickUntil = Date.now() + 650;
     image.src = cover?.currentSrc || cover?.src || emptyCover;
-    image.style.aspectRatio = cover?.naturalWidth ? `${cover.naturalWidth} / ${cover.naturalHeight}` : '1 / 1';
+    // The cover is a square crop in the grid, so the preview is a square crop too: the thumbnail then grows uniformly.
+    image.style.aspectRatio = '1 / 1'; image.style.objectFit = 'cover'; image.style.width = '100%'; image.style.height = 'auto';
     overlay.classList.remove('hidden');
     renderMain();
     document.body.style.overflow = 'hidden';
     document.querySelector('.app').inert = true;
-    card.classList.add('context-source');
+    thumb.classList.add('context-source');
     const animations = [
       motion(overlay.querySelector('.photo-context-shade'), [{ opacity: 0 }, { opacity: 1 }], 280),
-      motion(image, [{ transform: previewTransform(card.getBoundingClientRect()), borderRadius: '8px' }, { transform: 'none', borderRadius: '24px' }], 420),
+      motion(image, [{ transform: previewTransform(thumb.getBoundingClientRect()), borderRadius: '12px' }, { transform: 'none', borderRadius: '24px' }], 420),
       motion(panel, [{ opacity: 0, transform: 'translateY(-14px) scale(.88)' }, { opacity: 1, transform: 'none' }], 360),
     ];
     animations.forEach(a => a.finished.catch(() => {}).then(() => a.cancel()));
@@ -391,10 +393,13 @@
   overlay.addEventListener('click', async e => {
     if (e.target.closest('.photo-context-close')) { await closeMenu(); if (selecting) $('#select').click(); return; }
     if (e.target.closest('.photo-context-panel')) return;
-    if (e.target.closest('.photo-context-preview') && state && !closing) {
-      const { index, tile, album } = state;
+    // The preview button is larger than the picture; a tap on the empty area around it must only dismiss the menu.
+    const shown = image.getBoundingClientRect();
+    const onPicture = e.detail === 0 || e.clientX >= shown.left && e.clientX <= shown.right && e.clientY >= shown.top && e.clientY <= shown.bottom;
+    if (e.target.closest('.photo-context-preview') && onPicture && state && !closing) {
+      const { index, tile, album, card } = state;
       await closeMenu();
-      if (album) openCollection('album:' + album, tile); else openViewer(index, tile);
+      if (album) openCollection('album:' + album, card); else openViewer(index, tile);
     } else closeMenu();
   });
   document.addEventListener('touchstart', e => {
