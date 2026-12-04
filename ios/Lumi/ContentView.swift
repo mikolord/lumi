@@ -12,10 +12,11 @@ final class BrowserModel: ObservableObject {
         do {
             let result = try await webView.callAsyncJavaScript("return await fetch('/api/account/status',{credentials:'same-origin',cache:'no-store'}).then(r=>{if(!r.ok)throw Error('status');return r.json()}).then(s=>JSON.stringify(s))", arguments: [:], in: nil, contentWorld: .page)
             guard let text = result as? String, let data = text.data(using: .utf8), let status = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-            guard status["authenticated"] as? Bool == true, let owner = status["id"] as? String else { await BackupManager.shared.adopt(nil); return }
+            guard status["authenticated"] as? Bool == true, let owner = status["id"] as? String else { await ThumbnailCache.shared.signOut(); await BackupManager.shared.adopt(nil); return }
             let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
             let cookie = cookies.filter { ["photo_account", "photo_csrf"].contains($0.name) && ($0.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == address.url.host) && ($0.expiresDate ?? .distantFuture) > Date() }.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
             guard cookie.contains("photo_account=") else { return }
+            if let old = BackupManager.shared.account, old.owner != owner || old.origin != origin { await ThumbnailCache.shared.signOut() }
             await BackupManager.shared.adopt(Account(origin: origin, owner: owner, name: status["name"] as? String ?? "", cookie: cookie))
         } catch { self.error = "Не удалось проверить вход. Открой фототеку и попробуй снова." }
     }
@@ -27,7 +28,7 @@ struct ContentView: View {
     var body: some View {
         Group {
             if origin.isEmpty { ServerSetup { origin = $0 } }
-            else { LumiWebView(origin: origin, model: browser).id(origin).ignoresSafeArea(.container, edges: .bottom) }
+            else { LumiWebView(origin: origin, model: browser).id(origin).ignoresSafeArea(.container).background(Color.black) }
         }
             .alert("Lumi", isPresented: Binding(get: { browser.error != nil }, set: { if !$0 { browser.error = nil } })) {
                 Button("Понятно") { browser.error = nil }
@@ -40,6 +41,7 @@ struct ContentView: View {
                         Text("При смене сервера текущая очередь остановится. Оригиналы на iPhone и сервере сохранятся.").foregroundStyle(.secondary)
                         ServerSetup { address in
                             Task {
+                                await ThumbnailCache.shared.signOut()
                                 await BackupManager.shared.adopt(nil)
                                 let store = WKWebsiteDataStore.default()
                                 await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
@@ -80,6 +82,7 @@ struct LumiWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(model: model, origin: origin) }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(ThumbnailSchemeHandler(), forURLScheme: "lumi-thumbnail")
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         // Observe account changes, including SPA login/logout, without receiving credentials from JS.
@@ -92,11 +95,16 @@ struct LumiWebView: UIViewRepresentable {
             config.userContentController.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         config.userContentController.add(context.coordinator, name: "nativeSettings")
+        config.userContentController.add(context.coordinator, name: "thumbnailManifest")
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = true
         view.isInspectable = false
+        view.isOpaque = false
+        view.backgroundColor = .black
+        view.scrollView.backgroundColor = .black
+        view.scrollView.contentInsetAdjustmentBehavior = .never
         model.webView = view
         view.load(URLRequest(url: URL(string: origin)!))
         return view
@@ -105,20 +113,42 @@ struct LumiWebView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "accountChanged")
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "nativeSettings")
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "thumbnailManifest")
         uiView.stopLoading()
     }
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         let model: BrowserModel
         let address: ServerAddress
+        private var manifestSequence = 0
         init(model: BrowserModel, origin: String) { self.model = model; self.address = try! ServerAddress(origin) }
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url, address.contains(url) else { return }
-            if message.name == "nativeSettings", let action = message.body as? String {
+            if message.name == "thumbnailManifest", let rows = message.body as? [[String: Any]], rows.count <= 100000 {
+                manifestSequence += 1
+                let sequence = manifestSequence
+                let list = rows.compactMap { row -> ThumbnailAsset? in
+                    guard let index = row["index"] as? Int, index >= 0, let identity = row["identity"] as? String, identity.count <= 256, let revision = row["revision"] as? String, revision.count <= 128 else { return nil }
+                    return ThumbnailAsset(index: index, identity: identity, revision: revision)
+                }
+                Task {
+                    await model.captureAccount()
+                    guard sequence == manifestSequence, let account = BackupManager.shared.account, account.origin == address.url.absoluteString else { return }
+                    ThumbnailCache.shared.changed = { [weak webView = model.webView] done, total in
+                        webView?.evaluateJavaScript("window.LumiNative?.thumbnailProgress(\(done),\(total))")
+                    }
+                    do {
+                        let entries = try await ThumbnailCache.shared.configure(account: account, assets: list)
+                        guard sequence == manifestSequence else { return }
+                        let data = try JSONSerialization.data(withJSONObject: entries)
+                        if let json = String(data: data, encoding: .utf8) { _ = try? await model.webView?.evaluateJavaScript("window.LumiNative?.setThumbnails(\(json))") }
+                    } catch { /* Existing online thumbnails remain the fallback. */ }
+                }
+            } else if message.name == "nativeSettings", let action = message.body as? String {
                 if action == "backup" { Task { await model.captureAccount(); model.showBackup = true } }
                 if action == "server" { model.showServer = true }
             } else { Task { await model.captureAccount() } }
         }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { Task { await model.captureAccount() } }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { Task { await model.captureAccount(); _ = try? await webView.evaluateJavaScript("window.LumiNative?.requestManifest()") } }
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
             if navigationAction.shouldPerformDownload { decisionHandler(.download) }

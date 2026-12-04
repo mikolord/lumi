@@ -10,7 +10,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         return true
     }
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
-        BackupManager.shared.handleBackgroundEvents(completion: completionHandler)
+        if identifier == ThumbnailCache.sessionID { ThumbnailCache.shared.handleEvents(completion: completionHandler) }
+        else { BackupManager.shared.handleBackgroundEvents(completion: completionHandler) }
     }
 }
 
@@ -24,7 +25,7 @@ struct LumiApp: App {
             ContentView().environmentObject(backup)
                 .onChange(of: phase) { _, value in
                     if value == .active { backup.foreground() }
-                    if value == .background { backup.schedule() }
+                    if value == .background { backup.schedule(); ThumbnailCache.shared.flush() }
                 }
         }
     }

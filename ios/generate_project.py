@@ -2,9 +2,15 @@
 """Generate the checked-in Xcode project using only Python's standard library."""
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 objects = {}
+previous = {}
+project_file = ROOT/'Lumi.xcodeproj/project.pbxproj'
+if project_file.exists():
+    parsed = subprocess.run(['plutil','-convert','json','-o','-',str(project_file)],capture_output=True)
+    if parsed.returncode == 0: previous = json.loads(parsed.stdout).get('objects', {})
 def uid(name): return hashlib.sha256(name.encode()).hexdigest()[:24].upper()
 def add(object_name, **value):
     key=uid(object_name); objects[key]=value; return key
@@ -30,7 +36,7 @@ frameworks=add('frameworks',isa='PBXFrameworksBuildPhase',buildActionMask='21474
 projectconfigs=[]; targetconfigs=[]
 for mode in ['Debug','Release']:
     projectconfigs.append(add('project'+mode,isa='XCBuildConfiguration',name=mode,buildSettings={'SDKROOT':'iphoneos','IPHONEOS_DEPLOYMENT_TARGET':'27.0','SWIFT_VERSION':'5.0','CLANG_ENABLE_MODULES':'YES','SWIFT_STRICT_CONCURRENCY':'targeted','DEBUG_INFORMATION_FORMAT':'dwarf' if mode=='Debug' else 'dwarf-with-dsym','SWIFT_OPTIMIZATION_LEVEL':'-Onone' if mode=='Debug' else '-O','SWIFT_ACTIVE_COMPILATION_CONDITIONS':'DEBUG' if mode=='Debug' else ''}))
-    targetconfigs.append(add('target'+mode,isa='XCBuildConfiguration',name=mode,buildSettings={'PRODUCT_NAME':'Lumi','PRODUCT_BUNDLE_IDENTIFIER':'club.netcraze.lumi.ios','INFOPLIST_FILE':'Lumi/Info.plist','GENERATE_INFOPLIST_FILE':'NO','MARKETING_VERSION':'0.1.0','CURRENT_PROJECT_VERSION':'1','TARGETED_DEVICE_FAMILY':'1,2','CODE_SIGN_STYLE':'Automatic','ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','ENABLE_USER_SCRIPT_SANDBOXING':'YES','SWIFT_EMIT_LOC_STRINGS':'YES','LD_RUNPATH_SEARCH_PATHS':['$(inherited)','@executable_path/Frameworks']}))
+    targetconfigs.append(add('target'+mode,isa='XCBuildConfiguration',name=mode,buildSettings={'PRODUCT_NAME':'Lumi','PRODUCT_BUNDLE_IDENTIFIER':'club.netcraze.lumi.ios','INFOPLIST_FILE':'Lumi/Info.plist','GENERATE_INFOPLIST_FILE':'NO','MARKETING_VERSION':'0.2.0','CURRENT_PROJECT_VERSION':'2','TARGETED_DEVICE_FAMILY':'1,2','CODE_SIGN_STYLE':'Automatic','ASSETCATALOG_COMPILER_APPICON_NAME':'AppIcon','ENABLE_USER_SCRIPT_SANDBOXING':'YES','SWIFT_EMIT_LOC_STRINGS':'YES','LD_RUNPATH_SEARCH_PATHS':['$(inherited)','@executable_path/Frameworks']}))
 pcl=add('projectconfiglist',isa='XCConfigurationList',buildConfigurations=projectconfigs,defaultConfigurationIsVisible='0',defaultConfigurationName='Release')
 tcl=add('targetconfiglist',isa='XCConfigurationList',buildConfigurations=targetconfigs,defaultConfigurationIsVisible='0',defaultConfigurationName='Release')
 target=add('target',isa='PBXNativeTarget',buildConfigurationList=tcl,buildPhases=[sourcephase,frameworks,resourcephase],buildRules=[],dependencies=[],name='Lumi',productName='Lumi',productReference=product,productType='com.apple.product-type.application')
@@ -46,6 +52,14 @@ proxy=add('proxy',isa='PBXContainerItemProxy',containerPortal=uid('project'),pro
 dep=add('testdependency',isa='PBXTargetDependency',target=target,targetProxy=proxy)
 uitarget=add('uitarget',isa='PBXNativeTarget',buildConfigurationList=uicl,buildPhases=[uiphase],buildRules=[],dependencies=[dep],name='LumiUITests',productName='LumiUITests',productReference=uiproduct,productType='com.apple.product-type.bundle.ui-testing')
 project=add('project',isa='PBXProject',attributes={'BuildIndependentTargetsInParallel':'YES','LastUpgradeCheck':'2720'},buildConfigurationList=pcl,compatibilityVersion='Xcode 14.0',developmentRegion='ru',hasScannedForEncodings='0',knownRegions=['ru','en','Base'],mainGroup=main,productRefGroup=products,projectDirPath='',projectRoot='',targets=[target,uitarget])
+for name, value in objects.items():
+    old = previous.get(name, {})
+    if value.get('isa') == 'XCBuildConfiguration':
+        value['buildSettings'].update(old.get('buildSettings', {}))
+        if 'MARKETING_VERSION' in value['buildSettings']:
+            value['buildSettings'].update(MARKETING_VERSION='0.2.0',CURRENT_PROJECT_VERSION='2')
+    if value.get('isa') == 'PBXProject':
+        value['attributes'].update(old.get('attributes', {}))
 content='// !$*UTF8*$!\n'+q({'archiveVersion':'1','classes':{},'objectVersion':'56','objects':objects,'rootObject':project})+'\n'
 (ROOT/'Lumi.xcodeproj/project.pbxproj').write_text(content)
 (ROOT/'Lumi.xcodeproj/xcshareddata/xcschemes/Lumi.xcscheme').write_text(f'''<?xml version="1.0" encoding="UTF-8"?>

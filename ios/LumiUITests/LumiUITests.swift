@@ -6,10 +6,7 @@ final class LumiUITests: XCTestCase {
         let web = app.webViews.firstMatch
         let existing = web.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Автозагрузка с iPhone'")).firstMatch
         if existing.exists { existing.tap(); return }
-        web.buttons["Коллекции"].tap()
-        let profile = web.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Аккаунт и настройки'")).firstMatch
-        XCTAssertTrue(profile.waitForExistence(timeout: 10))
-        profile.tap()
+        web.buttons["Добавить фото и видео"].tap()
         let backup = web.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Автозагрузка с iPhone'")).firstMatch
         XCTAssertTrue(backup.waitForExistence(timeout: 10))
         backup.tap()
@@ -19,10 +16,20 @@ final class LumiUITests: XCTestCase {
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Все фотографии"].firstMatch.waitForExistence(timeout: 20))
         XCTAssertFalse(app.navigationBars["Lumi"].exists)
         XCTAssertFalse(app.buttons["Сервер Lumi"].exists)
+        XCTAssertLessThanOrEqual(app.webViews.firstMatch.frame.minY, 1, "The gallery must extend behind the system status area")
         let gallery = XCTAttachment(screenshot: app.screenshot()); gallery.name = "Lumi-gallery-without-added-toolbar"; gallery.lifetime = .keepAlways; add(gallery)
         openBackup(app)
         XCTAssertTrue(app.navigationBars["Резервная копия"].waitForExistence(timeout: 10))
         let settings = XCTAttachment(screenshot: app.screenshot()); settings.name = "Lumi-backup-from-profile"; settings.lifetime = .keepAlways; add(settings)
+    }
+    @MainActor func testThumbnailPrefetchAndAddIntegration() {
+        let app = XCUIApplication(); app.launch()
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Все фотографии"].firstMatch.waitForExistence(timeout: 20))
+        app.webViews.firstMatch.buttons["Добавить фото и видео"].tap()
+        XCTAssertTrue(app.webViews.firstMatch.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Автозагрузка с iPhone'")).firstMatch.waitForExistence(timeout: 10))
+        let ready = app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Миниатюры сохранены на iPhone'")).firstMatch
+        XCTAssertTrue(ready.waitForExistence(timeout: 60), app.debugDescription)
+        let saved = XCTAttachment(screenshot: app.screenshot()); saved.name = "Lumi-add-and-cached-thumbnails"; saved.lifetime = .keepAlways; add(saved)
     }
     @MainActor func testConnectLoginAndBackupSettings() throws {
         let app = XCUIApplication()
