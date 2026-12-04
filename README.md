@@ -10,7 +10,7 @@
 | Android: телефон / планшет / ТВ | [Скачать универсальный APK 0.8.0-beta1](https://github.com/mikolord/lumi/releases/download/android-v0.8.0-beta1/lumi-android-0.8.0-beta1.apk) — тестовая версия |
 | Android TV / Huawei Vision S | [Скачать APK 0.7.4](https://github.com/mikolord/lumi/releases/download/tv-v0.7.4/lumi-tv-0.7.4.apk) |
 | Телефон / компьютер | Открой свой сервер в браузере; можно установить как PWA |
-| iOS | Отдельное приложение готовится. Пока доступна PWA через Safari |
+| iPhone / iPad (iOS 27+) | [iOS-клиент 0.2.0: сборка в Xcode и автозагрузка оригиналов](ios/README.md). Установка на устройство требует подписи Apple; также доступна PWA через Safari |
 
 Все выпуски: [GitHub Releases](https://github.com/mikolord/lumi/releases).
 
