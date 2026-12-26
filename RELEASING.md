@@ -29,7 +29,13 @@ python scripts/publish_release.py
 ## Android
 
 Проверки, сборка и отдельная публикация описаны в [android-tv/README.md](android-tv/README.md).
-После публикации нового APK можно прикрепить его к текущему серверному релизу:
+Для Lumi Beta с идентификатором `club.netcraze.lumi.beta` используй сборку с
+`-PlumiPreview=true` и `android-tv/release/publish_universal.py`. Канал телефона,
+планшета и ТВ использует файл `android/version.json` в ветке `tv-updates`.
+Публикуется один APK. Не меняй ключ подписи или манифест прежнего пакета.
+
+После публикации нового APK его можно прикрепить к новому серверному релизу.
+Ниже приведён пример команды для прежней пары совместимых выпусков.
 
 ```sh
 python scripts/sync_android_release.py --server-tag v0.76.1 --android-tag android-v0.8.0-beta1

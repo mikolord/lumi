@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="tv_connect_side">24dp</dimen>
+    <dimen name="tv_connect_gutter">24dp</dimen>
+    <dimen name="tv_connect_vertical">10dp</dimen>
+    <dimen name="tv_connect_panel">14dp</dimen>
+    <dimen name="tv_connect_title">20sp</dimen>
+    <dimen name="tv_connect_subtitle">16sp</dimen>
+    <dimen name="tv_connect_gap">16dp</dimen>
+    <dimen name="tv_connect_qr">130dp</dimen>
+</resources>

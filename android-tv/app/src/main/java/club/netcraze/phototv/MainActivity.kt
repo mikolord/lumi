@@ -1,10 +1,9 @@
 package club.netcraze.phototv
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
 import android.os.Bundle
-import android.text.InputType
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
@@ -32,7 +31,6 @@ class MainActivity : Activity() {
     private lateinit var grid: RecyclerView
     private lateinit var progress: ProgressBar
     private lateinit var emptyText: TextView
-    private lateinit var updateBanner: TextView
     private lateinit var headerRow: View
     private lateinit var headerBack: Button
     private lateinit var headerTitle: TextView
@@ -77,17 +75,29 @@ class MainActivity : Activity() {
     private var screen = Screen.LIBRARY
     private var fromPeople = false
     private var loading = false
-    private var updateDownloading = false
     private var openedCard: Card? = null
     private var pendingScrollState: android.os.Parcelable? = null
     private var knownVaultGeneration=0L
+    private lateinit var dateHighlight: TvDateHighlight
     private fun regularItems()=library?.regularItems.orEmpty()
     override fun onStart(){super.onStart();if(::session.isInitialized&&::grid.isInitialized&&knownVaultGeneration!=session.vaultGeneration){knownVaultGeneration=session.vaultGeneration;library=library?.let{it.copy(items=it.items.filter{item->!item.isHidden},hasLockedHidden=it.hasLockedHidden||it.items.any{item->item.isHidden})};if(screen==Screen.ITEMS&&openedCard?.id=="hidden")showCollections();loadLibrary()}}
-    override fun onStop(){if(::dateTimeline.isInitialized)dateTimeline.dismiss(false);super.onStop()}
+    override fun onStop() {
+        if (::dateTimeline.isInitialized) dateTimeline.dismiss(false)
+        if (::dateHighlight.isInitialized) dateHighlight.clear()
+        super.onStop()
+    }
     override fun onDestroy(){if(::dateTimeline.isInitialized)dateTimeline.dismiss(false);bubbleHandler.removeCallbacksAndMessages(null);super.onDestroy()}
-    private fun updateProfileInfo(){
-        profileInfo.text="Аккаунт: ${session.accountName}\nСервер: ${session.baseUrl}\nВерсия приложения: ${BuildConfig.VERSION_NAME}"
-        Thread{val megabytes=session.thumbnails.sizeBytes()/1048576.0;runOnUiThread{if(!isDestroyed&&screen==Screen.PROFILE)findViewById<TextView>(R.id.cacheInfo).text="Кэш миниатюр: %.1f МБ из 256 МБ\nСохраняется на телевизоре при просмотре".format(megabytes)}}.start()
+    private fun updateProfileInfo() {
+        profileInfo.text = getString(R.string.tv_profile_details, session.accountName, session.baseUrl, BuildConfig.VERSION_NAME)
+        Thread {
+            val megabytes = session.thumbnails.sizeBytes() / 1048576.0
+            runOnUiThread {
+                if (isDestroyed || screen != Screen.PROFILE) return@runOnUiThread
+                val label = if (resources.configuration.screenHeightDp < 450)
+                    R.string.tv_cache_brief else R.string.tv_cache_details
+                findViewById<TextView>(R.id.cacheInfo).text = getString(label, megabytes)
+            }
+        }.start()
     }
 
     // Размер сетки фото: 0 — очень мелкий, 1 — мелкий, 2 — средний, 3 — крупный.
@@ -101,11 +111,17 @@ class MainActivity : Activity() {
         R.string.grid_view_large,
     )
     private val cardSpan = 3
-    private val cardHeightDp = 170
+    // Keep the 960 dp TV framing when the panel uses a denser logical display.
+    private fun tileHeight(baseDp: Int): Int {
+        val width = resources.configuration.screenWidthDp.coerceIn(640, 960)
+        return (baseDp * width / 960).coerceAtLeast(72)
+    }
+    private val cardHeightDp get() = tileHeight(170)
     private var gridSize = 2
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        useTvWindow()
         session = (application as App).session
         if (!session.hasSession()) {
             startActivity(Intent(this, ConnectActivity::class.java))
@@ -115,21 +131,32 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         tabs = findViewById(R.id.tabs)
+        if (resources.configuration.screenWidthDp < 780) {
+            findViewById<View>(R.id.tvBrand).visibility = View.GONE
+        }
         grid = findViewById(R.id.grid)
         progress = findViewById(R.id.progress)
         emptyText = findViewById(R.id.emptyText)
-        updateBanner = findViewById(R.id.updateBanner)
         headerRow = findViewById(R.id.headerRow)
         headerBack = findViewById(R.id.headerBack)
         headerTitle = findViewById(R.id.headerTitle)
         profileView = findViewById(R.id.profileView)
         profileInfo = findViewById(R.id.profileInfo)
+        if (resources.configuration.screenHeightDp < 450) {
+            findViewById<View>(R.id.profileArtwork).visibility = View.GONE
+            profileInfo.textSize = 14f
+        }
         gridSizeButton = findViewById(R.id.gridSizeButton)
         scrollBubble = findViewById(R.id.scrollBubble)
-        dateTimeline=TvTimelinePanel(this,grid.parent as android.widget.FrameLayout,{position->
+        dateHighlight = TvDateHighlight(grid)
+        dateTimeline = TvTimelinePanel(this, grid.parent as android.widget.FrameLayout, { dates, selected ->
+            val position = dates.stops[selected].firstPosition
             rememberGridPosition(position)
             (grid.layoutManager as? GridLayoutManager)?.scrollToPositionWithOffset(position,grid.paddingTop)
-            grid.post{restoreGridFocus();updateScrollBubble()}
+            grid.post {
+                restoreGridFocus()
+                dateHighlight.show(dates, selected)
+            }
         },::restoreGridFocus)
 
         grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -163,6 +190,7 @@ class MainActivity : Activity() {
         tabs.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         tabsAdapter = TabsAdapter { position -> onTab(position) }
         tabs.adapter = tabsAdapter
+        tabs.itemAnimator = null
         tabsAdapter.submit(
             listOf(
                 getString(R.string.tab_library),
@@ -171,12 +199,22 @@ class MainActivity : Activity() {
             )
         )
 
+        tabs.post {
+            tabs.findViewHolderForAdapterPosition(0)?.itemView?.let { first ->
+                if (!tabs.hasFocus() && !grid.hasFocus()) {
+                    first.isFocusableInTouchMode = true
+                    first.requestFocus()
+                }
+            }
+        }
         headerBack.setOnClickListener { goBack() }
         findViewById<Button>(R.id.profileRefresh).setOnClickListener {
             loadLibrary()
-            checkUpdates()
         }
-        findViewById<Button>(R.id.profileUpdate).setOnClickListener { checkUpdates(showFeedback = true) }
+        findViewById<Button>(R.id.profileUpdate).apply {
+            if (!(application as App).updates.enabled) visibility = View.GONE
+            else setOnClickListener { (application as App).updates.checkNow() }
+        }
         findViewById<Button>(R.id.profileLogout).setOnClickListener { logout() }
 
         findViewById<Button>(R.id.profileClearCache).setOnClickListener{button->
@@ -184,7 +222,6 @@ class MainActivity : Activity() {
             Thread{session.thumbnails.clear();runOnUiThread{if(!isDestroyed){button.isEnabled=true;updateProfileInfo()}}}.start()
         }
         loadLibrary()
-        checkUpdates()
     }
 
     override fun onBackPressed() {
@@ -268,10 +305,19 @@ class MainActivity : Activity() {
     // ---------- Верхние вкладки ----------
 
     private fun onTab(position: Int) {
+        leaveProtectedAlbum()
+        dateHighlight.clear()
         pendingScrollState=null
+        val previous = tabsAdapter.selected
         tabsAdapter.selected = position
-        tabsAdapter.notifyDataSetChanged()
+        if (previous != position) {
+            tabsAdapter.notifyItemChanged(previous, false)
+            tabsAdapter.notifyItemChanged(position, true)
+        }
         tabs.scrollToPosition(position)
+        tabs.post {
+            if (tabsAdapter.selected == position) tabs.findViewHolderForAdapterPosition(position)?.itemView?.requestFocus()
+        }
         when (position) {
             0 -> showLibrary()
             1 -> showCollections()
@@ -284,9 +330,11 @@ class MainActivity : Activity() {
     // ---------- Экраны ----------
 
     private fun applyGridSize() {
-        mediaAdapter.tileHeightDp = gridHeights[gridSize]
+        mediaAdapter.tileHeightDp = tileHeight(gridHeights[gridSize])
         mediaAdapter.notifyDataSetChanged()
-        gridSizeButton.text = getString(gridLabels[gridSize])
+        val label = getString(gridLabels[gridSize])
+        gridSizeButton.contentDescription = "Размер миниатюр · $label"
+        gridSizeButton.text = if (resources.configuration.screenWidthDp < 780) "" else label
         applySpanForScreen()
     }
 
@@ -361,7 +409,7 @@ class MainActivity : Activity() {
             Card(
                 id = "person:" + person.id,
                 title = person.name,
-                subtitle = photoCount(person.indices.size),
+                subtitle = tvFileCount(person.indices.size),
                 coverPath = personCoverUrl(person),
                 locked = false,
             )
@@ -382,7 +430,18 @@ class MainActivity : Activity() {
         updateProfileInfo()
     }
 
+    private fun leaveProtectedAlbum() {
+        if (screen != Screen.ITEMS || openedCard?.id != "hidden" || !session.vaultProtectionEnabled) return
+        session.lockVault()
+        knownVaultGeneration = session.vaultGeneration
+        library = library?.let { it.copy(items = it.regularItems, hasLockedHidden = true) }
+        ViewerData.items = emptyList()
+        mediaAdapter.submitList(emptyList())
+    }
+
     private fun goBack() {
+        leaveProtectedAlbum()
+        dateHighlight.clear()
         when (screen) {
             Screen.ITEMS -> if (fromPeople) showPeople() else showCollections()
             Screen.PEOPLE -> showCollections()
@@ -401,51 +460,40 @@ class MainActivity : Activity() {
         emptyText.text = getString(R.string.empty_library)
     }
 
-    private fun photoCount(count: Int): String {
-        val mod100 = count % 100
-        val mod10 = count % 10
-        val word = when {
-            mod100 in 11..14 -> "фотографий"
-            mod10 == 1 -> "фотография"
-            mod10 in 2..4 -> "фотографии"
-            else -> "фотографий"
-        }
-        return "$count $word"
-    }
-
     private fun buildCards(): List<Card> {
         val lib = library ?: return emptyList()
         val cards = mutableListOf<Card>()
         val regular=lib.items.filter{!it.isHidden}
         if (regular.isNotEmpty()) {
-            cards += Card("recent", getString(R.string.card_recent), photoCount(regular.size), regular.first().thumbnailPath, locked = false)
+            cards += Card("recent", getString(R.string.card_recent), tvFileCount(regular.size), regular.first().thumbnailPath, locked = false)
         }
         val favorites = regular.filter { it.favorite }
         if (favorites.isNotEmpty()) {
-            cards += Card("fav", getString(R.string.card_favorites), photoCount(favorites.size), favorites.first().thumbnailPath, locked = false)
+            cards += Card("fav", getString(R.string.card_favorites), tvFileCount(favorites.size), favorites.first().thumbnailPath, locked = false)
         }
         val videos = regular.filter { it.isVideo }
         if (videos.isNotEmpty()) {
-            cards += Card("video", getString(R.string.card_videos), photoCount(videos.size), videos.first().thumbnailPath, locked = false)
+            cards += Card("video", getString(R.string.card_videos), "${videos.size} видео", videos.first().thumbnailPath, locked = false)
         }
-        val byId = lib.items.associateBy { it.id }
+        val byId = lib.regularItems.associateBy { it.id }
         for (album in lib.albums) {
+            if (album.indices.none { it in byId }) continue
             val title = album.name + (album.ownerName?.let { " · $it" } ?: "")
             val cover = (album.coverId?.let { byId[it] } ?: album.indices.asSequence().mapNotNull { byId[it] }.firstOrNull())
-            cards += Card("album:" + album.id, title, photoCount(album.indices.size), cover?.thumbnailPath, locked = false)
+            cards += Card("album:" + album.id, title, tvFileCount(album.indices.count { it in byId }), cover?.thumbnailPath, locked = false)
         }
         val hidden = lib.items.filter { it.isHidden }
         if (!lib.concealHidden && (hidden.isNotEmpty() || lib.hasLockedHidden)) {
-            val locked = hidden.isEmpty() && lib.hasLockedHidden
+            val locked = session.vaultProtectionEnabled || (hidden.isEmpty() && lib.hasLockedHidden)
             cards += Card(
                 "hidden", getString(R.string.card_hidden),
-                if (locked) "Закрыто кодом-паролем" else photoCount(hidden.size),
+                if (locked) "Закрыто кодом-паролем" else tvFileCount(hidden.size),
                 if (locked) null else hidden.first().previewPath,
                 locked = locked,
             )
         }
         if (people.isNotEmpty()) {
-            cards += Card("people", getString(R.string.card_people), photoCount(people.size), null, locked = false)
+            cards += Card("people", getString(R.string.card_people), "${people.size} чел.", people.firstNotNullOfOrNull { personCoverUrl(it) }, locked = false)
         }
         return cards
     }
@@ -454,7 +502,7 @@ class MainActivity : Activity() {
         if(!restore)pendingScrollState=null
         openedCard=card
         val lib = library ?: return
-        val byId = lib.items.associateBy { it.id }
+        val byId = lib.regularItems.associateBy { it.id }
         when {
             card.id == "people" -> showPeople()
             card.id == "hidden" -> openHidden(lib)
@@ -495,33 +543,48 @@ class MainActivity : Activity() {
     }
 
     private fun askPin(onOk: (String) -> Unit) {
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            hint = getString(R.string.pin_hint)
+        val dialog = Dialog(this, android.R.style.Theme_Material_Dialog_NoActionBar)
+        dialog.setContentView(R.layout.dialog_tv_album)
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            setDimAmount(0.65f)
         }
-        val pad = (24 * resources.displayMetrics.density).toInt()
-        val container = android.widget.FrameLayout(this).apply {
-            setPadding(pad, pad / 2, pad, 0)
-            addView(input)
+        val input = dialog.findViewById<EditText>(R.id.albumPin)
+        fun submit() {
+            if (input.text.isEmpty()) { input.requestFocus(); return }
+            val pin = input.text.toString()
+            input.text.clear()
+            dialog.dismiss()
+            onOk(pin)
         }
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.pin_title))
-            .setMessage(getString(R.string.pin_message))
-            .setView(container)
-            .setPositiveButton(getString(R.string.pin_open)) { _, _ -> onOk(input.text.toString()) }
-            .setNegativeButton(getString(R.string.cancel), null)
-            .show()
+        dialog.findViewById<Button>(R.id.cancelPin).setOnClickListener { dialog.dismiss() }
+        dialog.findViewById<Button>(R.id.submitPin).setOnClickListener { submit() }
+        input.setOnEditorActionListener { _, action, _ ->
+            if (action == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { submit(); true } else false
+        }
+        dialog.show()
+        dialog.window?.setLayout((400 * resources.displayMetrics.density).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+        input.requestFocus()
     }
 
     private fun unlockHidden(pin: String) {
         if (pin.isEmpty()) return
+        val generation = session.vaultGeneration
+        val epoch = session.accessGeneration
         progress.visibility = View.VISIBLE
         Thread {
             try {
                 val json = session.unlockVault(pin)
                 val parsed = parseLibrary(json, session.accountName)
                 runOnUiThread {
+                    if (isDestroyed || isFinishing) return@runOnUiThread
                     progress.visibility = View.GONE
+                    if (generation != session.vaultGeneration || epoch != session.accessGeneration ||
+                        screen != Screen.COLLECTIONS || openedCard?.id != "hidden") {
+                        session.lockVault()
+                        return@runOnUiThread
+                    }
                     library = parsed
                     val hidden = parsed.items.filter { it.isHidden }
                     if (hidden.isEmpty()) {
@@ -616,74 +679,8 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // ---------- Обновления приложения ----------
-
-    private fun checkUpdates(showFeedback: Boolean = false) {
-        if (showFeedback) Toast.makeText(this, getString(R.string.update_checking), Toast.LENGTH_SHORT).show()
-        Thread {
-            val info = try{Updater.check(this)}catch(error:IOException){if(showFeedback)runOnUiThread{if(!isDestroyed)Toast.makeText(this,"Сервер обновлений недоступен. Повтори позже.",Toast.LENGTH_LONG).show()};return@Thread}
-            runOnUiThread {
-                if(isDestroyed||isFinishing)return@runOnUiThread
-                if (info != null) {
-                    updateBanner.visibility = View.VISIBLE
-                    updateBanner.text = getString(R.string.update_available, info.versionName)
-                    updateBanner.setOnClickListener { startUpdate(info) }
-                } else if (showFeedback) {
-                    Toast.makeText(this, getString(R.string.update_none), Toast.LENGTH_SHORT).show()
-                }
-            }
-        }.start()
-    }
-
-    private fun startUpdate(info: Updater.Info) {
-        if (updateDownloading) return
-        updateDownloading = true
-        updateBanner.text = "Скачиваем обновление ${info.versionName}…"
-        Thread {
-            try {
-                val apk = Updater.download(this, info) { percent ->
-                    runOnUiThread { if (!isDestroyed) updateBanner.text = if (percent >= 99) "Проверяем обновление ${info.versionName}…" else "Скачиваем обновление ${info.versionName}… $percent%" }
-                }
-                runOnUiThread {
-                    updateDownloading = false
-                    if (!isDestroyed && !isFinishing) installUpdate(apk, info)
-                }
-            } catch (error: Exception) {
-                runOnUiThread {
-                    if (isDestroyed || isFinishing) return@runOnUiThread
-                    val reason = (error as? UpdateFailure)?.message ?: "Не удалось подготовить обновление"
-                    updateBanner.text = "$reason. Нажми, чтобы повторить"
-                    updateBanner.setOnClickListener { startUpdate(info) }
-                    updateDownloading = false
-                }
-            }
-        }.start()
-    }
-
-    private fun installUpdate(apk: java.io.File, info: Updater.Info) {
-        try {
-            if (!packageManager.canRequestPackageInstalls()) {
-                updateBanner.text = "Разреши установку обновлений для lumi. Затем нажми здесь ещё раз"
-                updateBanner.setOnClickListener { installUpdate(apk, info) }
-                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    android.net.Uri.parse("package:$packageName")))
-                return
-            }
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                this, "${BuildConfig.APPLICATION_ID}.fileprovider", apk)
-            val intent = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            intent.clipData = android.content.ClipData.newRawUri("lumi update", uri)
-            startActivity(intent)
-            updateBanner.text = "Обновление ${info.versionName} скачано. Нажми, чтобы открыть установку"
-            updateBanner.setOnClickListener { installUpdate(apk, info) }
-        } catch (_: Exception) {
-            updateBanner.text = "Не удалось открыть установщик Android. Нажми, чтобы повторить"
-            updateBanner.setOnClickListener { installUpdate(apk, info) }
-        }
-    }
-
+    internal fun canOfferUpdate() = ::dateTimeline.isInitialized && !dateTimeline.isOpen &&
+        (screen == Screen.LIBRARY || screen == Screen.COLLECTIONS || screen == Screen.PROFILE)
 }
 
 // ---------- Адаптеры ----------
@@ -711,12 +708,26 @@ private class TabsAdapter(val onClick: (Int) -> Unit) :
     override fun onBindViewHolder(holder: TabHolder, position: Int) {
         holder.text.text = labels[position]
         val active = position == selected
+        holder.text.isSelected = active
         holder.text.setTextColor(
-            if (active) holder.text.context.getColor(R.color.text)
+            if (active) android.graphics.Color.rgb(110, 182, 255)
             else holder.text.context.getColor(R.color.text_dim)
         )
         holder.text.setTypeface(null, if (active) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
-        holder.text.setOnClickListener { onClick(holder.bindingAdapterPosition) }
+        holder.text.apply {
+            val icon = when (position) {
+                0 -> R.drawable.ic_lumi_photos
+                1 -> R.drawable.ic_lumi_album
+                else -> R.drawable.ic_lumi_person
+            }
+            setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0)
+            compoundDrawablePadding = (8 * resources.displayMetrics.density).toInt()
+            compoundDrawableTintList = android.content.res.ColorStateList.valueOf(currentTextColor)
+            setOnClickListener {
+                val index = holder.bindingAdapterPosition
+                if (index != RecyclerView.NO_POSITION) onClick(index)
+            }
+        }
     }
 }
 
@@ -749,8 +760,8 @@ private class CardAdapter(val session: Session, val onClick: (Card) -> Unit) :
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_card, parent, false)
         view.onFocusChangeListener = View.OnFocusChangeListener { v, focused ->
             v.animate()
-                .scaleX(if (focused) 1.06f else 1f)
-                .scaleY(if (focused) 1.06f else 1f)
+                .scaleX(if (focused) 1.035f else 1f)
+                .scaleY(if (focused) 1.035f else 1f)
                 .translationZ(if (focused) 8f else 0f)
                 .setDuration(150)
                 .start()
@@ -774,8 +785,9 @@ private class CardAdapter(val session: Session, val onClick: (Card) -> Unit) :
         val card = getItem(position)
         if (card.coverPath != null && !card.locked) {
             holder.cover.visibility = View.VISIBLE
-            holder.cover.load(session.mediaUrl(card.coverPath)) { crossfade(160) }
+            holder.cover.load(session.mediaUrl(card.coverPath)) { crossfade(130) }
         } else {
+            holder.cover.visibility = View.GONE
             holder.cover.setImageDrawable(null)
         }
         holder.lock.visibility = if (card.locked) View.VISIBLE else View.GONE
@@ -806,8 +818,8 @@ private class MediaAdapter(val onClick: (MediaItem) -> Unit) :
         val view = LayoutInflater.from(parent.context).inflate(R.layout.item_media, parent, false)
         view.onFocusChangeListener = View.OnFocusChangeListener { v, focused ->
             v.animate()
-                .scaleX(if (focused) 1.06f else 1f)
-                .scaleY(if (focused) 1.06f else 1f)
+                .scaleX(if (focused) 1.035f else 1f)
+                .scaleY(if (focused) 1.035f else 1f)
                 .translationZ(if (focused) 8f else 0f)
                 .setDuration(150)
                 .start()
@@ -830,7 +842,8 @@ private class MediaAdapter(val onClick: (MediaItem) -> Unit) :
         applyTileHeight(holder.itemView)
         val item = getItem(position)
         val app = holder.itemView.context.applicationContext as App
-        holder.thumb.load(app.session.mediaUrl(item.thumbnailPath)) {
+        val path = if (tileHeightDp > 200 && !item.isHidden) item.previewPath else item.thumbnailPath
+        holder.thumb.load(app.session.mediaUrl(path)) {
             crossfade(160)
         }
         if (item.isVideo) {

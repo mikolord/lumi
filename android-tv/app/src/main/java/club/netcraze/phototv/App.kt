@@ -6,6 +6,8 @@ import coil.ImageLoaderFactory
 
 class App : Application(), ImageLoaderFactory {
 
+    internal val updates by lazy { AppUpdates(this) }
+
     lateinit var session: Session
         private set
 
@@ -17,8 +19,8 @@ class App : Application(), ImageLoaderFactory {
             override fun onActivityStarted(a:android.app.Activity){started++}
             override fun onActivityStopped(a:android.app.Activity){started--;if(started==0&&!a.isChangingConfigurations)session.lockVault()}
             override fun onActivityCreated(a:android.app.Activity,b:android.os.Bundle?){}
-            override fun onActivityResumed(a:android.app.Activity){}
-            override fun onActivityPaused(a:android.app.Activity){}
+            override fun onActivityResumed(a:android.app.Activity) { updates.resume(a) }
+            override fun onActivityPaused(a:android.app.Activity) { updates.pause(a) }
             override fun onActivitySaveInstanceState(a:android.app.Activity,b:android.os.Bundle){}
             override fun onActivityDestroyed(a:android.app.Activity){}
         })

@@ -81,8 +81,49 @@ class ViewerActivity : Activity() {
         }
     }
 
+    private var slides = false
+    private var photoReady = false
+    private val advance = Runnable {
+        if (slides && !isFinishing && !isDestroyed && items.isNotEmpty()) {
+            index = (index + 1) % items.size
+            showCurrent()
+        }
+    }
+
+    private fun scheduleSlide(delay: Long = 5000) {
+        handler.removeCallbacks(advance)
+        if (slides) handler.postDelayed(advance, delay)
+    }
+
+    private fun toggleSlides() {
+        if (items.size < 2) return
+        slides = !slides
+        handler.removeCallbacks(advance)
+        if (slides) {
+            if (current().isVideo) {
+                val instance = player
+                if (instance?.playbackState == Player.STATE_ENDED) scheduleSlide(300)
+                else instance?.play()
+            } else if (photoReady) scheduleSlide()
+        }
+        updateHint()
+        showOverlay()
+    }
+
+    private fun updateHint() {
+        val hint = findViewById<TextView>(R.id.viewerHint)
+        val play = if (current().isVideo) "OK  Пауза / пуск     ·     ▼  Кадр" else "OK  Панель"
+        val slide = when {
+            items.size < 2 -> ""
+            slides -> "     ·     ▲  Остановить слайд-шоу"
+            else -> "     ·     ▲  Слайд-шоу"
+        }
+        hint.text = "◀ ▶  Листать     ·     $play$slide     ·     Назад  Закрыть"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        useTvWindow()
         setContentView(R.layout.activity_viewer)
 
         session = (application as App).session
@@ -111,7 +152,11 @@ class ViewerActivity : Activity() {
     override fun onStart(){super.onStart();if(items.getOrNull(index)?.isHidden==true&&::session.isInitialized&&!session.vaultUnlocked){photo.setImageDrawable(null);releasePlayback();finish()}}
 
     override fun onStop() {
+        slides = false
+        handler.removeCallbacks(advance)
+        handler.removeCallbacks(holdSeek)
         player?.pause()
+        if (items.isNotEmpty()) updateHint()
         super.onStop()
     }
 
@@ -125,16 +170,23 @@ class ViewerActivity : Activity() {
     private fun current(): MediaItem = items[index]
 
     private fun showCurrent() {
+        handler.removeCallbacks(advance)
+        photoReady = false
         val item = current()
+        updateHint()
         if(item.isHidden)window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         title.text = formatTakenAt(item.takenAt).ifEmpty { if (item.isVideo) "Видео" else "Фото" }
         baseSubtitle = "${index + 1} / ${items.size}" + (if (item.favorite) " · ♥" else "")
         subtitle.text = baseSubtitle
 
         if (item.isVideo) {
+            photo.animate().cancel()
             photo.visibility = View.GONE
             video.visibility = View.VISIBLE
             videoRow.visibility = View.VISIBLE
+            videoProgress.progress = 0
+            timeCurrent.text = "0:00"
+            timeTotal.text = item.durationSec?.let { formatDuration(it) } ?: "—"
             loading.visibility = View.VISIBLE
             play(item)
         } else {
@@ -143,16 +195,25 @@ class ViewerActivity : Activity() {
             videoRow.visibility = View.GONE
             photo.visibility = View.VISIBLE
             loading.visibility = View.VISIBLE
+            photo.animate().cancel()
             photo.alpha = 0f
             photo.load(session.mediaUrl(item.previewPath)) {
                 listener(
                     onSuccess = { _, _ ->
-                        loading.visibility = View.GONE
-                        photo.animate().alpha(1f).setDuration(180).start()
+                        if (current() === item && !isDestroyed) {
+                            loading.visibility = View.GONE
+                            photoReady = true
+                            photo.animate().alpha(1f).setDuration(180).start()
+                            scheduleSlide()
+                        }
                     },
                     onError = { _, _ ->
-                        loading.visibility = View.GONE
-                        Toast.makeText(this@ViewerActivity, "Не удалось загрузить фото", Toast.LENGTH_SHORT).show()
+                        if (current() === item && !isDestroyed) {
+                            loading.visibility = View.GONE
+                            Toast.makeText(this@ViewerActivity, "Не удалось загрузить фото", Toast.LENGTH_SHORT).show()
+                            photoReady = true
+                            scheduleSlide(2500)
+                        }
                     }
                 )
             }
@@ -173,13 +234,14 @@ class ViewerActivity : Activity() {
                         if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
                             loading.visibility = View.GONE
                         }
-                        if (playbackState == Player.STATE_ENDED) {
-                            showOverlay()
+                        if (playbackState == Player.STATE_ENDED && current().isVideo) {
+                            if (slides) scheduleSlide(300) else showOverlay()
                         }
                     }
 
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                         loading.visibility = View.GONE
+                        scheduleSlide(2500)
                         Toast.makeText(
                             this@ViewerActivity,
                             "Не удалось воспроизвести видео",
@@ -225,7 +287,12 @@ class ViewerActivity : Activity() {
 
     private fun togglePlay() {
         val instance = player ?: return
-        if (instance.isPlaying) instance.pause() else instance.play()
+        if (instance.playWhenReady && instance.playbackState != Player.STATE_ENDED) {
+            instance.pause()
+        } else {
+            if (instance.playbackState == Player.STATE_ENDED) instance.seekTo(0)
+            instance.play()
+        }
     }
 
     private fun cycleResizeMode() {
@@ -265,6 +332,7 @@ class ViewerActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (items.isEmpty()) return super.dispatchKeyEvent(event)
         when (event.keyCode) {
             KeyEvent.KEYCODE_BACK -> {
                 if (event.action == KeyEvent.ACTION_DOWN) finish()
@@ -299,18 +367,25 @@ class ViewerActivity : Activity() {
                 return super.dispatchKeyEvent(event)
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    showOverlay()
-                    if (current().isVideo) togglePlay() else toggleOverlay()
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    if (slides) toggleSlides()
+                    else if (current().isVideo) { showOverlay(); togglePlay() }
+                    else toggleOverlay()
                 }
                 return true
             }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) toggleSlides()
+                return true
+            }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (event.action == KeyEvent.ACTION_DOWN) cycleResizeMode()
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) cycleResizeMode()
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                if (event.action == KeyEvent.ACTION_DOWN && current().isVideo) togglePlay()
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    if (slides || !current().isVideo) toggleSlides() else togglePlay()
+                }
                 return true
             }
         }

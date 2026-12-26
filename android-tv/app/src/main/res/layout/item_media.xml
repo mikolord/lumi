@@ -2,10 +2,12 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_margin="6dp"
+    android:layout_margin="4dp"
     android:focusable="true"
     android:clickable="true"
-    android:background="@drawable/tile_bg">
+    android:background="@drawable/tv_tile"
+    android:foreground="@drawable/tv_tile_focus"
+    android:clipToOutline="true">
 
     <ImageView
         android:id="@+id/thumb"
@@ -20,7 +22,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"
         android:layout_margin="8dp"
-        android:background="@drawable/badge_bg"
+        android:background="@drawable/tv_badge"
         android:textColor="@android:color/white"
         android:textSize="13sp"
         android:visibility="gone" />
@@ -31,9 +33,9 @@
         android:layout_height="wrap_content"
         android:layout_gravity="top|start"
         android:layout_margin="8dp"
-        android:background="@drawable/badge_bg"
-        android:text="♥"
-        android:textColor="#FF6B81"
+        android:background="@drawable/tv_badge"
+        android:text="\u2665\uFE0E"
+        android:textColor="#FFFFFF"
         android:textSize="13sp"
         android:visibility="gone" />
 </FrameLayout>

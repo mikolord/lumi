@@ -26,6 +26,13 @@ internal object MobileUploads {
         return WorkManager.getInstance(context).enqueueUniqueWork("lumi-mobile-uploads",ExistingWorkPolicy.APPEND_OR_REPLACE,
             OneTimeWorkRequestBuilder<MobileUploadWorker>().setConstraints(constraints(context)).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build())
     }
+    fun replaceConstraints(context: Context) {
+        // A queued request retains its original constraints. Replace it on an explicit settings change.
+        WorkManager.getInstance(context).cancelUniqueWork("lumi-mobile-uploads")
+        val enabled = context.getSharedPreferences("lumi_mobile", Context.MODE_PRIVATE).getBoolean("auto", false)
+        periodic(context, enabled)
+        if (!enabled) enqueue(context)
+    }
     fun periodic(context: Context, enable: Boolean) {
         val manager=WorkManager.getInstance(context)
         if(!enable){manager.cancelUniqueWork("lumi-mobile-auto");return}
@@ -63,7 +70,7 @@ class MobileUploadWorker(context: Context, params: WorkerParameters) : Worker(co
         manager.createNotificationChannel(NotificationChannel(CHANNEL,"Загрузка фотографий",NotificationManager.IMPORTANCE_LOW))
         val intent=PendingIntent.getActivity(applicationContext,0,Intent(applicationContext,LauncherActivity::class.java),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification=Notification.Builder(applicationContext,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("lumi · загрузка").setContentText(text).setContentIntent(intent).setOnlyAlertOnce(true).setOngoing(true)
+            .setContentTitle("Lumi · Загрузка").setContentText(text).setContentIntent(intent).setOnlyAlertOnce(true).setOngoing(true)
             .setProgress(100,progress.coerceIn(0,100),progress==0).build()
         return if(Build.VERSION.SDK_INT>=29)ForegroundInfo(NOTIFICATION,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)else ForegroundInfo(NOTIFICATION,notification)
     }
@@ -90,15 +97,29 @@ class MobileUploadWorker(context: Context, params: WorkerParameters) : Worker(co
             while(current()) {
                 val pending=db.list(account.queueKey,true,prefs.getBoolean("auto",false))
                 if(pending.isEmpty())return Result.success()
+                db.beginBatch(account.queueKey, prefs.getBoolean("auto", false))
                 for(job in pending){
                     if(!current())return Result.success()
                     if(job.source=="auto"&&!prefs.getBoolean("auto",false))continue
                     if(System.currentTimeMillis()-started>8*60*1000){MobileUploads.enqueue(applicationContext).result.get();return Result.success()}
                     try {
+                        prefs.edit().putString("active_owner", account.queueKey)
+                            .putString("upload_id", job.id).putString("upload_file", job.name)
+                            .putInt("upload_percent", 0).putString("upload_phase", "Подготовка").apply()
                         var last=-1
-                        val duplicate=MobileUploadTransport(phase={value->last=-1;prefs.edit().putString("upload_phase",value).apply()}).send(account,job,
+                        val duplicate=MobileUploadTransport(phase={value->last=-1;prefs.edit().putString("upload_phase",value).putInt("upload_percent", 0).apply()}).send(account,job,
                             {applicationContext.contentResolver.openInputStream(android.net.Uri.parse(job.uri))?:throw java.io.IOException("Файл недоступен")},{current()&&(job.source!="auto"||prefs.getBoolean("auto",false))}) { percent ->
-                            if(percent/5!=last){last=percent/5;prefs.edit().putString("active_owner",account.queueKey).putString("upload_file",job.name).putInt("upload_percent",percent).apply();if(System.currentTimeMillis()-lastNotice>500){lastNotice=System.currentTimeMillis();setForegroundAsync(foreground("${prefs.getString("upload_phase","")} · ${job.name}",percent))}}
+                            if (percent / 5 != last) {
+                                last = percent / 5
+                                prefs.edit().putInt("upload_percent", percent).apply()
+                                if (System.currentTimeMillis() - lastNotice > 750) {
+                                    lastNotice = System.currentTimeMillis()
+                                    val snapshot = db.progress(account.queueKey, prefs.getBoolean("auto", false), job.id)
+                                    val checking = prefs.getString("upload_phase", "") == "Проверка повторов"
+                                    val progress = snapshot.percent(percent, checking)
+                                    setForegroundAsync(foreground("Файл ${snapshot.batchFinished + 1} из ${snapshot.total} · ${job.name}", progress))
+                                }
+                            }
                         }
                         db.state(job.id,if(duplicate)"duplicate" else "done")
                     }catch(error:ApiException){
@@ -112,6 +133,6 @@ class MobileUploadWorker(context: Context, params: WorkerParameters) : Worker(co
             }
             return Result.success()
         }catch(_:Exception){return if(isStopped)Result.success()else Result.retry()}
-        finally{prefs.edit().remove("active_owner").remove("upload_file").remove("upload_percent").remove("upload_phase").apply();db.close();lock.unlock()}
+        finally{prefs.edit().remove("active_owner").remove("upload_id").remove("upload_file").remove("upload_percent").remove("upload_phase").apply();db.close();lock.unlock()}
     }
 }

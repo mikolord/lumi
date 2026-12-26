@@ -3,13 +3,12 @@ package club.netcraze.phototv
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.DownloadManager
 import android.content.*
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.*
-import android.provider.Settings
 import android.view.*
 import android.webkit.*
 import android.widget.*
@@ -35,8 +34,7 @@ class MobileActivity : Activity() {
     private var permissionRequest:PermissionRequest?=null
     private var fullscreen:View?=null
     private var fullscreenCallback:WebChromeClient.CustomViewCallback?=null
-    private var queueDialog:AlertDialog?=null
-    private var queueStatus:TextView?=null
+    private var queueSheet: MobileTransferSheet? = null
     private var lastFinished=-1
     private var syncBusy=false
     private var lastValidated=0L
@@ -45,6 +43,7 @@ class MobileActivity : Activity() {
     private var chooserAuth=""
     private var chooserOrigin=""
     private var autoInclude=false
+    private var autoAuth = ""
     private var observed=false
     private var clearWebHistory=false
     private var rendererDead=false
@@ -52,6 +51,11 @@ class MobileActivity : Activity() {
     private val mediaChanged=Runnable { if(prefs.getBoolean("auto",false))MobileUploads.enqueue(this) }
     private val poll=object:Runnable{override fun run(){if(isDestroyed)return;synchronizeAccount();refreshQueue();main.postDelayed(this,3000)}}
     override fun onCreate(state:Bundle?) {
+        // WebView derives prefers-color-scheme from the Activity theme at creation.
+        // Lumi's own explicit theme still takes precedence inside the page.
+        if (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) {
+            setTheme(R.style.Theme_Lumi_Mobile_Dark)
+        }
         super.onCreate(state)
         pickerAuth=state?.getString("picker_auth").orEmpty()
         auth=MobileAccountStore(this);thumbnails=MobileThumbnails(this);exports=MobileExport(this)
@@ -87,8 +91,8 @@ class MobileActivity : Activity() {
                 if(clearWebHistory){view.clearHistory();clearWebHistory=false}
                 synchronizeAccount()
             }
-            override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){if(request.isForMainFrame&&MobilePolicy.sameOrigin(origin,request.url.toString())){loading.visibility=View.GONE;showServerForm();onboardingError?.text="Не удалось подключиться. Проверь адрес и соединение с сервером."}}
-            override fun onReceivedSslError(view:WebView,handler:android.webkit.SslErrorHandler,error:android.net.http.SslError){handler.cancel();if(MobilePolicy.sameOrigin(origin,error.url.orEmpty()))showServerForm();onboardingError?.text="Не удалось проверить сертификат HTTPS. Установи доверенный сертификат на сервере."}
+            override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){if(request.isForMainFrame&&MobilePolicy.sameOrigin(origin,request.url.toString())){loading.visibility=View.GONE;showServerForm(failed = true);onboarding?.showError("Не удалось подключиться. Проверь адрес и соединение с сервером.")}}
+            override fun onReceivedSslError(view:WebView,handler:android.webkit.SslErrorHandler,error:android.net.http.SslError){handler.cancel();if(MobilePolicy.sameOrigin(origin,error.url.orEmpty()))showServerForm(failed = true);onboarding?.showError("Не удалось проверить сертификат HTTPS. Установи доверенный сертификат на сервере.")}
             override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean{rendererDead=true;root.removeView(view);view.destroy();main.post{if(!isDestroyed)recreate()};return true}
             override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse? {
                 if(!MobilePolicy.sameOrigin(origin,request.url.toString()))return null
@@ -127,27 +131,44 @@ class MobileActivity : Activity() {
     }
     private fun dp(value:Int)=(value*resources.displayMetrics.density).toInt()
     private fun toast(text:String){Toast.makeText(this,text,Toast.LENGTH_LONG).show()}
-    override fun onStart(){super.onStart();main.post(poll);registerMediaObserver()}
+    override fun onStart() {
+        super.onStart()
+        prefs.registerOnSharedPreferenceChangeListener(progressListener)
+        main.post(poll)
+        registerMediaObserver()
+    }
     override fun onStop(){
+        prefs.unregisterOnSharedPreferenceChangeListener(progressListener)
+        main.removeCallbacks(queueChanged)
+        progressScheduled = false
+        onboarding?.stopDiscovery()
         main.removeCallbacks(poll);permissionRequest?.deny();permissionRequest=null
         if(observed){contentResolver.unregisterContentObserver(observer);observed=false}
         if(!rendererDead){web.evaluateJavascript("window.PhotoVault?.lock?.()",null);if(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE!=0)web.visibility=View.INVISIBLE};if(origin.isNotEmpty())CookieManager.getInstance().setCookie(origin,"photo_vault=; Path=/; Max-Age=0; HttpOnly"+(if(origin.startsWith("https://"))"; Secure"else ""));CookieManager.getInstance().flush();super.onStop()
     }
-    override fun onDestroy(){main.removeCallbacksAndMessages(null);pendingChooser?.onReceiveValue(null);exports.close();if(!rendererDead)web.destroy();io.shutdownNow();super.onDestroy()}
+    override fun onDestroy(){rangeDialog?.dismiss();settingsDialog?.dismiss();queueSheet?.dialog?.dismiss();main.removeCallbacksAndMessages(null);pendingChooser?.onReceiveValue(null);exports.close();if(!rendererDead)web.destroy();io.shutdownNow();super.onDestroy()}
     override fun onResume(){super.onResume();if(!rendererDead){web.onResume();if(web.visibility==View.INVISIBLE)web.evaluateJavascript("window.PhotoVault?.lock?.()",{if(!isDestroyed)web.visibility=View.VISIBLE})}}
     override fun onPause(){if(!rendererDead)web.onPause();super.onPause()}
     private fun registerMediaObserver(){if(!observed&&MobileUploads.hasMedia(this)){contentResolver.registerContentObserver(android.provider.MediaStore.Files.getContentUri("external"),true,observer);observed=true}}
     private fun loadServer(server:String){
         clearWebHistory=true;origin=server;prefs.edit().putString("server",server).apply()
         if(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
-            WebViewCompat.removeWebMessageListener(web,"LumiNative")
-            WebViewCompat.addWebMessageListener(web,"LumiNative",setOf(server)){_,message,source,isMainFrame,reply ->
+            WebViewCompat.removeWebMessageListener(web,"LumiAndroidBridge")
+            WebViewCompat.addWebMessageListener(web,"LumiAndroidBridge",setOf(server)){_,message,source,isMainFrame,reply ->
                 if(!isMainFrame||source.toString().trimEnd('/')!=origin)return@addWebMessageListener
                 try{
                     val payload=message.data?:return@addWebMessageListener;if(payload.length>100000)return@addWebMessageListener;val json=JSONObject(payload);val id=json.optString("id");val op=json.optString("op")
                     fun answer(value:JSONObject=JSONObject()){if(!isDestroyed)reply.postMessage(value.put("id",id).toString())}
                     when(op){
-                        "ready"->{fallback.visibility=View.GONE;synchronizeAccount();answer()}
+                        "ready" -> {
+                            fallback.visibility = View.GONE
+                            lastDockState = ""
+                            synchronizeAccount()
+                            refreshQueue()
+                            answer()
+                        }
+                        "login" -> { fallback.visibility = View.VISIBLE; answer() }
+                        "sync-toggle" -> { if (hasWindowFocus() && onboarding == null) toggleQueue(); answer() }
                         "settings"->{showAppSettings();answer()}
                         "queue"->{showQueue();answer()}
                         "scan-tv"->{
@@ -158,47 +179,63 @@ class MobileActivity : Activity() {
                         "theme"->{val light=json.optBoolean("light");prefs.edit().putBoolean("light",light).apply();window.statusBarColor=if(light)Color.WHITE else Color.BLACK;window.navigationBarColor=window.statusBarColor;window.decorView.systemUiVisibility=if(light)View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or (if(Build.VERSION.SDK_INT>=26)View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)else 0;answer()}
                         else->if(op.startsWith("export-")||op=="share-text")exports.handle(json){ result->main.post{answer(result)} }
                     }
-                }catch(_:Exception){}
+                } catch (_: Exception) {
+                    if (!isDestroyed) toast("Не удалось выполнить действие. Повтори попытку.")
+                }
             }
         }
         web.loadUrl(server+"/")
     }
-    private var onboarding:View?=null
-    private var onboardingError:TextView?=null
-    private fun showServerForm(){
-        onboarding?.let{root.removeView(it)}
-        val container=FrameLayout(this).apply{
-            background=android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR,intArrayOf(0xff090d19.toInt(),0xff15294b.toInt(),0xff092f3d.toInt()))
-        }
-        val scroll=ScrollView(this).apply{isFillViewport=true}
-        val center=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;setPadding(dp(28),dp(32),dp(28),dp(32))}
-        val content=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL}
-        val width=minOf(resources.displayMetrics.widthPixels-dp(56),dp(500))
-        content.addView(ImageView(this).apply{setImageResource(R.drawable.lumi_logo_art);contentDescription="lumi";scaleType=ImageView.ScaleType.FIT_CENTER;clipToOutline=true;background=android.graphics.drawable.GradientDrawable().apply{setColor(Color.WHITE);cornerRadius=dp(24).toFloat()}},LinearLayout.LayoutParams(dp(116),dp(116)).apply{bottomMargin=dp(22)})
-        content.addView(TextView(this).apply{text="Твоя фототека.\nВсегда рядом.";textSize=32f;gravity=Gravity.CENTER;setTextColor(Color.WHITE);typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)},LinearLayout.LayoutParams(-1,-2))
-        content.addView(TextView(this).apply{text="Подключись к своему серверу Lumi";textSize=16f;gravity=Gravity.CENTER;setTextColor(0xffb8c9df.toInt());setPadding(0,dp(16),0,dp(28))})
-        val input=EditText(this).apply{
-            hint="https://photos.example.com";inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI;setText(origin);isSingleLine=true;textSize=16f
-            setTextColor(Color.WHITE);setHintTextColor(0xff90a3ba.toInt());setPadding(dp(18),0,dp(18),0)
-            background=android.graphics.drawable.GradientDrawable().apply{setColor(0x552b4163);cornerRadius=dp(18).toFloat();setStroke(dp(1),0x667a96b8)}
-        }
-        content.addView(input,LinearLayout.LayoutParams(-1,dp(60)))
-        val error=TextView(this).apply{setTextColor(0xffffa3ac.toInt());setPadding(0,dp(10),0,dp(10));textSize=14f}
-        onboardingError=error
-        content.addView(error,LinearLayout.LayoutParams(-1,-2))
-        val connect=Button(this).apply{
-            text="Подключиться";isAllCaps=false;textSize=17f;setTextColor(Color.WHITE)
-            background=android.graphics.drawable.GradientDrawable().apply{setColor(0xff168cff.toInt());cornerRadius=dp(18).toFloat()}
-        }
-        content.addView(connect,LinearLayout.LayoutParams(-1,dp(56)))
-        fun submit(){try{val next=MobilePolicy.origin(input.text.toString());if(next!=origin){auth.clear();thumbnails.cache.clear();MobileUploads.periodic(this,false);web.clearHistory()};root.removeView(container);onboarding=null;loadServer(next)}catch(e:Exception){error.text=e.message}}
-        connect.setOnClickListener{submit()}
-        input.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_GO;input.setOnEditorActionListener{_,action,_->if(action==android.view.inputmethod.EditorInfo.IME_ACTION_GO){submit();true}else false}
-        if(origin.isNotEmpty())content.addView(Button(this).apply{text="Вернуться в медиатеку";isAllCaps=false;setTextColor(Color.WHITE);background=null;setOnClickListener{root.removeView(container);onboarding=null}})
-        content.addView(TextView(this).apply{text="lumi ${BuildConfig.VERSION_NAME} · Android";textSize=13f;setTextColor(0xff8ba1bb.toInt());setPadding(0,dp(30),0,0)})
-        center.addView(content,LinearLayout.LayoutParams(width,-2));scroll.addView(center,FrameLayout.LayoutParams(-1,-1));container.addView(scroll)
-        onboarding=container;root.addView(container,FrameLayout.LayoutParams(-1,-1));fallback.visibility=View.GONE
+    private var onboarding: MobileServerView? = null
+
+    private fun hideServerForm() {
+        onboarding?.let(root::removeView)
+        onboarding = null
+        web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        if (!MobilePolicy.sameOrigin(origin, web.url.orEmpty()) || activeAccount() == null)
+            fallback.visibility = View.VISIBLE
     }
+
+    private fun showServerForm(failed: Boolean = false) {
+        if (isDestroyed || rendererDead) return
+        hideServerForm()
+        rangeDialog?.dismiss()
+        settingsDialog?.dismiss()
+        queueSheet?.dialog?.dismiss()
+        val ui = surface
+        window.statusBarColor = ui.canvas
+        window.navigationBarColor = ui.canvas
+        window.decorView.systemUiVisibility = if (ui.light)
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
+        val canReturn = !failed && origin.isNotEmpty() && MobilePolicy.sameOrigin(origin, web.url.orEmpty()) &&
+            loading.visibility != View.VISIBLE && web.progress == 100
+        val form = MobileServerView(ui, origin, { next ->
+            if (next != origin) {
+                auth.clear()
+                thumbnails.cache.clear()
+                MobileUploads.periodic(this, false)
+                web.clearHistory()
+                lastFingerprint = ""
+                lastFinished = -1
+                lastDockState = ""
+            }
+            hideServerForm()
+            loadServer(next)
+        }, if (canReturn) ::hideServerForm else null)
+        onboarding = form
+        root.addView(form, FrameLayout.LayoutParams(-1, -1))
+        web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        fallback.visibility = View.GONE
+    }
+
+    override fun onConfigurationChanged(config: android.content.res.Configuration) {
+        super.onConfigurationChanged(config)
+        val width = minOf(dp(540), resources.displayMetrics.widthPixels)
+        listOfNotNull(settingsDialog, rangeDialog, queueSheet?.dialog).forEach {
+            it.window?.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+    }
+
     private fun synchronizeAccount(force:Boolean=false){
         if(origin.isEmpty()||syncBusy)return
         val server=origin;val cookie=MobilePolicy.cookieHeader(CookieManager.getInstance().getCookie(server).orEmpty())
@@ -216,63 +253,255 @@ class MobileActivity : Activity() {
                         val previous=auth.read();if(previous?.queueKey!=account.queueKey){prefs.edit().putBoolean("auto",false).apply();MobileUploads.periodic(this,false);thumbnails.cache.clear()}
                         auth.write(account);MobileUploads.enqueue(this)
                     }}
-                }else main.post{if(!isDestroyed&&origin==server&&auth.read()!=null&&MobilePolicy.fingerprint(server,CookieManager.getInstance().getCookie(server).orEmpty())==fingerprint){auth.clear();thumbnails.cache.clear();MobileUploads.periodic(this,false);queueDialog?.dismiss();web.reload()}}
+                }else main.post{if(!isDestroyed&&origin==server&&auth.read()!=null&&MobilePolicy.fingerprint(server,CookieManager.getInstance().getCookie(server).orEmpty())==fingerprint){auth.clear();thumbnails.cache.clear();MobileUploads.periodic(this,false);queueSheet?.dialog?.dismiss();web.reload()}}
             }catch(_:Exception){}finally{main.post{syncBusy=false}}
         }
     }
-    private val uiContext:Context get()=android.view.ContextThemeWrapper(this,if(prefs.getBoolean("light",false))R.style.Theme_Lumi_Mobile else R.style.Theme_Lumi_Mobile_Dark)
-    private fun showAppSettings(){
-        val labels=arrayOf("Загрузка и автозагрузка","Проверить обновление приложения","Очистить кэш миниатюр","Сменить сервер")
-        AlertDialog.Builder(uiContext).setTitle("lumi ${BuildConfig.VERSION_NAME}").setItems(labels){_,which ->when(which){
-            0->showQueue();1->checkUpdate();2->{io.execute{thumbnails.cache.clear();main.post{toast("Кэш миниатюр очищен")}}};3->showServerForm()
-        }}.setNegativeButton("Закрыть",null).show()
+    private val uiContext: Context
+        get() = ContextThemeWrapper(this, if (light) R.style.Theme_Lumi_Mobile else R.style.Theme_Lumi_Mobile_Dark)
+    private val light: Boolean
+        get() = prefs.getBoolean("light", resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_NO)
+    private val surface get() = MobileSurface(this, light)
+    private var settingsDialog: android.app.Dialog? = null
+    private var rangeDialog: android.app.Dialog? = null
+
+    private fun showAppSettings() {
+        if (settingsDialog?.isShowing == true || onboarding != null || isDestroyed) return
+        val ui = surface
+        with(ui) {
+            val sheet = Sheet("Lumi для Android", "Версия ${BuildConfig.VERSION_NAME}")
+            settingsDialog = sheet.dialog
+            val top = group(sheet.body)
+            row(top, R.drawable.ic_lumi_sync, "Синхронизация", "Очередь и автозагрузка") {
+                sheet.dialog.dismiss()
+                showQueue()
+            }
+            row(top, R.drawable.ic_lumi_globe, "Сменить сервер", origin) {
+                sheet.dialog.dismiss()
+                showServerForm()
+            }
+            val tools = group(sheet.body, 18)
+            row(tools, R.drawable.ic_lumi_storage, "Очистить кэш миниатюр") {
+                sheet.dialog.dismiss()
+                io.execute {
+                    thumbnails.cache.clear()
+                    main.post { if (!isDestroyed) toast("Кэш миниатюр очищен") }
+                }
+            }
+            if ((application as App).updates.enabled) {
+                row(tools, R.drawable.ic_lumi_sync, "Проверить обновления", "Lumi " + BuildConfig.VERSION_NAME) {
+                    sheet.dialog.dismiss()
+                    (application as App).updates.checkNow()
+                }
+            }
+            sheet.dialog.setOnDismissListener { if (settingsDialog === sheet.dialog) settingsDialog = null }
+            sheet.show()
+        }
     }
-    private fun activeAccount():MobileAccount?=auth.read()?.takeIf{it.origin==origin&&it.fingerprint==MobilePolicy.fingerprint(origin,CookieManager.getInstance().getCookie(origin).orEmpty())}
-    private fun showQueue(){
-        val account=activeAccount();if(account==null){
-            val expected=MobilePolicy.fingerprint(origin,CookieManager.getInstance().getCookie(origin).orEmpty())
-            if(expected.isEmpty()){toast("Сначала войди в аккаунт Lumi");return}
+
+    private fun activeAccount(): MobileAccount? = auth.read()?.takeIf {
+        it.origin == origin && it.fingerprint == MobilePolicy.fingerprint(
+            origin, CookieManager.getInstance().getCookie(origin).orEmpty()
+        )
+    }
+
+    private fun chooseAutoRange(account: MobileAccount) {
+        queueSheet?.dialog?.dismiss()
+        with(surface) {
+            val sheet = Sheet("Автозагрузка", "Какие фото и видео загружать на сервер?")
+            rangeDialog = sheet.dialog
+            sheet.dialog.setOnDismissListener { if (rangeDialog === sheet.dialog) rangeDialog = null }
+            val options = group(sheet.body)
+            fun select(include: Boolean) {
+                sheet.dialog.dismiss()
+                if (activeAccount()?.fingerprint == account.fingerprint) enableAuto(include)
+            }
+            row(options, R.drawable.ic_lumi_camera, "Только новые", "С момента включения") { select(false) }
+            row(options, R.drawable.ic_lumi_photos, "Все доступные", "Включая уже снятые") { select(true) }
+            sheet.body.addView(label("Разрешения на доступ к фото и видео можно изменить в настройках Android.", 13, secondary), params(top = 14))
+            sheet.body.addView(button("Отмена") { sheet.dialog.dismiss() }, params(top = 14))
+            sheet.show()
+        }
+    }
+
+    private fun showQueue() {
+        if (onboarding != null || isDestroyed) return
+        val account = activeAccount()
+        if (account == null) {
+            val expected = MobilePolicy.fingerprint(origin, CookieManager.getInstance().getCookie(origin).orEmpty())
+            if (expected.isEmpty()) { toast("Сначала войди в аккаунт Lumi"); return }
             synchronizeAccount(true)
-            val wait=AlertDialog.Builder(uiContext).setMessage("Подключаем очередь к аккаунту…").setCancelable(true).show()
-            var count=0
-            main.postDelayed(object:Runnable{override fun run(){if(isDestroyed||!wait.isShowing)return;if(expected!=MobilePolicy.fingerprint(origin,CookieManager.getInstance().getCookie(origin).orEmpty())){wait.dismiss();toast("Аккаунт изменился");return};if(activeAccount()!=null){wait.dismiss();showQueue()}else if(++count>=40){wait.dismiss();toast("Не удалось подключить очередь. Повтори позже")}else main.postDelayed(this,250)}},250)
+            val wait = AlertDialog.Builder(uiContext).setMessage("Подключаем очередь к аккаунту…").setCancelable(true).show()
+            var count = 0
+            main.postDelayed(object : Runnable {
+                override fun run() {
+                    if (isDestroyed || !wait.isShowing) return
+                    if (expected != MobilePolicy.fingerprint(origin, CookieManager.getInstance().getCookie(origin).orEmpty())) {
+                        wait.dismiss()
+                        toast("Аккаунт изменился")
+                    } else if (activeAccount() != null) {
+                        wait.dismiss()
+                        showQueue()
+                    } else if (++count >= 40) {
+                        wait.dismiss()
+                        toast("Не удалось подключить очередь. Повтори позже")
+                    } else main.postDelayed(this, 250)
+                }
+            }, 250)
             return
         }
-        queueDialog?.dismiss()
-        val box=LinearLayout(uiContext).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(22),0,dp(22),dp(12))}
-        queueStatus=TextView(uiContext).apply{textSize=15f;setPadding(0,dp(8),0,dp(16))};box.addView(queueStatus)
-        fun button(label:String,action:()->Unit){box.addView(Button(uiContext).apply{text=label;isAllCaps=false;setOnClickListener{action()}})}
-        button("Добавить фотографии и видео"){pickUploads()}
-        val wifi=Switch(uiContext).apply{text="Только Wi‑Fi";isChecked=prefs.getBoolean("wifi",true);setPadding(0,dp(12),0,dp(12));setOnCheckedChangeListener{_,value->prefs.edit().putBoolean("wifi",value).apply();MobileUploads.periodic(this@MobileActivity,prefs.getBoolean("auto",false));MobileUploads.enqueue(this@MobileActivity)}}
-        box.addView(wifi)
-        val camera=Switch(uiContext).apply{text="Автозагрузка: только Камера";isChecked=prefs.getBoolean("camera_only",true);setPadding(0,dp(12),0,dp(12));setOnCheckedChangeListener{_,value->prefs.edit().putBoolean("camera_only",value).apply();if(prefs.getBoolean("auto",false))MobileUploads.enqueue(this@MobileActivity)}};box.addView(camera)
-        val auto=Switch(uiContext).apply{text="Автозагрузка";isChecked=prefs.getBoolean("auto",false);setPadding(0,dp(12),0,dp(12))}
-        auto.setOnCheckedChangeListener{_,value->
-            if(!value){prefs.edit().putBoolean("auto",false).apply();MobileUploads.periodic(this,false)}
-            else{auto.isChecked=false;queueDialog?.dismiss();AlertDialog.Builder(uiContext).setTitle("Автозагрузка фотографий").setMessage("Загружать только новые снимки или также существующую медиатеку?")
-                .setPositiveButton("Только новые"){_,_->enableAuto(false)}.setNeutralButton("Все существующие"){_,_->enableAuto(true)}.setNegativeButton("Отмена",null).show()}
-        };box.addView(auto)
-        box.addView(TextView(uiContext).apply{text="Android выбирает время фоновой проверки. При ограниченном доступе загружаются только разрешённые фотографии и видео.";textSize=13f;setPadding(0,dp(8),0,dp(10))})
-        button(if(prefs.getBoolean("paused",false))"Продолжить загрузку"else "Приостановить загрузку"){
-            prefs.edit().putBoolean("paused",!prefs.getBoolean("paused",false)).apply();if(!prefs.getBoolean("paused",false))MobileUploads.enqueue(this);showQueue()
+        queueSheet?.dialog?.dismiss()
+        fun valid() = activeAccount()?.fingerprint == account.fingerprint
+        fun editQueue(retry: Boolean = false, change: (MobileUploadStore) -> Unit) {
+            if (!valid()) return
+            io.execute {
+                MobileUploadStore(this).use(change)
+                main.post {
+                    if (isDestroyed || !valid()) return@post
+                    if (retry) MobileUploads.enqueue(this)
+                    refreshQueue()
+                }
+            }
         }
-        button("Повторить ошибки"){MobileUploadStore(this).use{it.retry(account.queueKey)};MobileUploads.enqueue(this);refreshQueue()}
-        button("Убрать ошибки"){MobileUploadStore(this).use{it.clearErrors(account.queueKey)};refreshQueue()}
-        button("Убрать завершённые"){MobileUploadStore(this).use{it.clearFinished(account.queueKey)};refreshQueue()}
-        queueDialog=AlertDialog.Builder(uiContext).setTitle("Загрузка · ${account.name}").setView(ScrollView(this).apply{addView(box)}).setNegativeButton("Закрыть",null).create()
-        queueDialog?.setOnDismissListener{queueDialog=null;queueStatus=null};queueDialog?.show();refreshQueue()
+        val sheet = MobileTransferSheet(
+            surface, account, prefs.getBoolean("wifi", true), prefs.getBoolean("camera_only", true),
+            prefs.getBoolean("auto", false),
+            onPick = { if (valid()) pickUploads() },
+            onToggle = { if (valid()) toggleQueue() },
+            onAutomatic = { enabled ->
+                if (valid()) {
+                    if (enabled) chooseAutoRange(account) else {
+                        prefs.edit().putBoolean("auto", false).apply()
+                        MobileUploads.periodic(this, false)
+                        refreshQueue()
+                    }
+                }
+            },
+            onCamera = { enabled ->
+                if (valid()) {
+                    prefs.edit().putBoolean("camera_only", enabled).apply()
+                    if (prefs.getBoolean("auto", false)) MobileUploads.enqueue(this)
+                }
+            },
+            onWifi = { enabled ->
+                if (valid()) {
+                    prefs.edit().putBoolean("wifi", enabled).apply()
+                    MobileUploads.replaceConstraints(this)
+                }
+            },
+            onRetry = { editQueue(true) { it.retry(account.queueKey) } },
+            onClearErrors = { editQueue { it.clearErrors(account.queueKey) } },
+            onClearHistory = { editQueue { it.clearFinished(account.queueKey) } }
+        )
+        queueSheet = sheet
+        sheet.dialog.setOnDismissListener { if (queueSheet === sheet) queueSheet = null }
+        sheet.show()
+        refreshQueue()
     }
-    private fun refreshQueue(){
-        val account=activeAccount()?:run{queueDialog?.dismiss();return}
-        MobileUploadStore(this).use{db->
-            val counts=db.counts(account.queueKey);val done=(counts["done"]?:0)+(counts["duplicate"]?:0)
-            if(lastFinished>=0&&done!=lastFinished&&MobilePolicy.sameOrigin(origin,web.url.orEmpty()))web.evaluateJavascript("window.PhotoVault?.refresh?.()",null)
-            lastFinished=done
-            if(queueStatus!=null){val errors=db.list(account.queueKey,errorsOnly=true).take(4).joinToString("\n"){it.name+": "+it.error}
-                val active=if(prefs.getBoolean("paused",false))"Приостановлено\n\n"else if(prefs.getString("active_owner","")==account.queueKey)"${prefs.getString("upload_phase","")}\n${prefs.getString("upload_file","")} · ${prefs.getInt("upload_percent",0)}%\n\n"else ""
-                queueStatus?.text=active+"Загружено: $done · повторов: ${counts["duplicate"]?:0}\nВ очереди: ${counts["pending"]?:0} · ошибок: ${counts["error"]?:0}"+if(errors.isEmpty())""else "\n\n$errors"}
+
+    private var lastToggleAt = -1000L
+    private fun toggleQueue() {
+        val account = activeAccount() ?: return showQueue()
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastToggleAt < 400) return
+        lastToggleAt = now
+        root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        val automatic = prefs.getBoolean("auto", false)
+        val paused = prefs.getBoolean("paused", false)
+        io.execute {
+            val pending = MobileUploadStore(this).use { it.progress(account.queueKey, automatic, "").pending }
+            main.post {
+                if (isDestroyed || activeAccount()?.fingerprint != account.fingerprint) return@post
+                val pause = !paused && pending > 0
+                if (!paused && !pause && !automatic) {
+                    showQueue()
+                    return@post
+                }
+                prefs.edit().putBoolean("paused", pause).apply()
+                if (!pause) MobileUploads.enqueue(this)
+                refreshQueue()
+            }
         }
     }
+
+    private var refreshing = false
+    private var refreshAgain = false
+    private var displayedOwner: String? = null
+    private var lastDockState = ""
+    private var progressScheduled = false
+    private val queueChanged = Runnable { progressScheduled = false; refreshQueue() }
+    private val progressListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "active_owner" || key == "upload_percent" || key == "upload_id" || key == "paused") {
+            if (!progressScheduled) {
+                progressScheduled = true
+                main.postDelayed(queueChanged, 180)
+            }
+        }
+    }
+
+    private fun refreshQueue() {
+        if (isDestroyed || rendererDead || origin.isEmpty() || onboarding != null) return
+        if (refreshing) { refreshAgain = true; return }
+        val account = activeAccount() ?: run {
+            queueSheet?.dialog?.dismiss()
+            rangeDialog?.dismiss()
+            if (displayedOwner != null) renderDock(-1, false)
+            displayedOwner = null
+            return
+        }
+        if (queueSheet?.owner?.let { it != account.queueKey } == true) queueSheet?.dialog?.dismiss()
+        if (displayedOwner != account.queueKey) {
+            lastFinished = -1
+            displayedOwner = account.queueKey
+        }
+        val current = if (prefs.getString("active_owner", "") == account.queueKey)
+            prefs.getString("upload_id", "").orEmpty() else ""
+        val file = prefs.getString("upload_file", "").orEmpty()
+        val phase = prefs.getString("upload_phase", "").orEmpty()
+        val percent = prefs.getInt("upload_percent", 0)
+        val showErrors = queueSheet != null
+        refreshing = true
+        io.execute {
+            val result = runCatching {
+                MobileUploadStore(this).use { db ->
+                    val state = db.progress(account.queueKey, prefs.getBoolean("auto", false), current)
+                    val errors = if (showErrors && state.errors > 0) db.list(account.queueKey, errorsOnly = true)
+                        .take(4).joinToString("\n") { it.name + " · " + it.error } else ""
+                    state to errors
+                }
+            }
+            main.post {
+                refreshing = false
+                if (isDestroyed || rendererDead) return@post
+                if (refreshAgain) {
+                    refreshAgain = false
+                    main.post(queueChanged)
+                }
+                if (activeAccount()?.fingerprint != account.fingerprint || onboarding != null) return@post
+                val (state, errors) = result.getOrElse {
+                    if (queueSheet != null) toast("Не удалось прочитать очередь")
+                    return@post
+                }
+                val paused = prefs.getBoolean("paused", false)
+                val value = state.percent(percent, phase == "Проверка повторов")
+                if (lastFinished >= 0 && state.finished > lastFinished && MobilePolicy.sameOrigin(origin, web.url.orEmpty()))
+                    web.evaluateJavascript("window.PhotoVault?.refresh?.()", null)
+                lastFinished = state.finished
+                renderDock(if (state.pending > 0) value else -1, paused)
+                queueSheet?.render(state, value, paused, !paused && state.currentPending, file, phase, errors)
+            }
+        }
+    }
+
+    private fun renderDock(percent: Int, paused: Boolean) {
+        if (!MobilePolicy.sameOrigin(origin, web.url.orEmpty())) return
+        val state = "$percent,$paused"
+        if (lastDockState == state) return
+        lastDockState = state
+        web.evaluateJavascript("window.__lumiAndroidSync?.($state)", null)
+    }
+
     private fun pickUploads(){
         pickerAuth=activeAccount()?.fingerprint.orEmpty();if(pickerAuth.isEmpty()){toast("Войди в аккаунт");return}
         val intent=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,arrayOf("image/*","video/*"))
@@ -281,10 +510,12 @@ class MobileActivity : Activity() {
     }
     private fun enableAuto(include:Boolean){
         autoInclude=include
+        autoAuth = activeAccount()?.fingerprint ?: return
         if(MobileUploads.hasMedia(this))finishEnableAuto()else requestPermissions(MobileUploads.mediaPermissions(),102)
     }
     private fun finishEnableAuto(){
-        val account=activeAccount()?:return
+        val account=activeAccount()?.takeIf { it.fingerprint == autoAuth } ?: return
+        autoAuth = ""
         if(!MobileUploads.hasMedia(this)){toast("Нужен доступ к фотографиям и видео");return}
         prefs.edit().putBoolean("auto",true).putString("auto_owner",account.queueKey).putLong("auto_since",if(autoInclude)0 else System.currentTimeMillis()/1000).apply()
         requestNotifications();registerMediaObserver();MobileUploads.periodic(this,true);showQueue()
@@ -319,31 +550,33 @@ class MobileActivity : Activity() {
         if(code==102)finishEnableAuto()
         if(code==103){val request=permissionRequest;permissionRequest=null;if(request!=null){if(grants.firstOrNull()==PackageManager.PERMISSION_GRANTED&&hasWindowFocus())request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))else request.deny()}}
     }
-    private fun checkUpdate(){
-        toast("Проверяем обновления…")
-        io.execute{try{val info=Updater.check(this);main.post{if(isDestroyed)return@post;if(info==null)toast("Установлена последняя версия")else AlertDialog.Builder(uiContext).setTitle("lumi ${info.versionName}").setMessage(info.notes).setPositiveButton("Скачать"){_,_->downloadUpdate(info)}.setNegativeButton("Позже",null).show()}}
-        catch(_:Exception){main.post{toast("Не удалось проверить обновления. Повтори позже")}}}
-    }
-    private fun downloadUpdate(info:Updater.Info){
-        val progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply{max=100}
-        val dialog=AlertDialog.Builder(uiContext).setTitle("Обновление ${info.versionName}").setView(progress).setCancelable(false).show()
-        io.execute{try{val file=Updater.download(this,info){value->main.post{progress.progress=value}}
-            main.post{dialog.dismiss();if(!isDestroyed)installUpdate(file)}
-        }catch(e:Exception){main.post{dialog.dismiss();toast((e as? UpdateFailure)?.message?:"Не удалось скачать обновление")}}}
-    }
-    private fun installUpdate(file:java.io.File){
-        if(!packageManager.canRequestPackageInstalls()){
-            AlertDialog.Builder(uiContext).setTitle("Разрешение на установку").setMessage("Разреши Lumi устанавливать обновления в настройках Android. Затем нажми «Установить».")
-                .setPositiveButton("Настройки"){_,_->try{startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:$packageName")))}catch(_:Exception){toast("Открой разрешение в настройках Android")}}
-                .setNeutralButton("Установить"){_,_->installUpdate(file)}.setNegativeButton("Позже",null).show();return
+    internal val updateLightTheme get() = light
+
+    internal fun canOfferUpdate(answer: (Boolean) -> Unit) {
+        if (rendererDead || fullscreen != null || settingsDialog != null || queueSheet != null ||
+            rangeDialog != null || currentFocus is EditText || pendingChooser != null ||
+            window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) {
+            answer(false)
+            return
         }
-        try{val uri=androidx.core.content.FileProvider.getUriForFile(this,"${BuildConfig.APPLICATION_ID}.fileprovider",file)
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply{clipData=ClipData.newRawUri("lumi",uri)})
-        }catch(_:Exception){toast("Не удалось открыть установщик Android")}
+        if (onboarding != null) { answer(true); return }
+        // Never interrupt a viewer, an editor, text input or a web sheet.
+        web.evaluateJavascript("""
+            (() => {
+              const input = document.activeElement;
+              if (input?.matches('input,textarea,[contenteditable=true]')) return false;
+              return ![...document.querySelectorAll('#viewer:not(.hidden),dialog[open],[role=dialog],[role=menu],.lumi-ai-studio[open]')]
+                .some(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+            })()
+        """.trimIndent()) { answer(it == "true") }
     }
+
     private fun closeFullscreen(){fullscreen?.let{root.removeView(it)};fullscreen=null;fullscreenCallback?.onCustomViewHidden();fullscreenCallback=null;window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)}
     @Deprecated("Android compatibility") override fun onBackPressed(){
-        if(onboarding!=null&&origin.isNotEmpty()){root.removeView(onboarding);onboarding=null;return}
+        if (onboarding != null) {
+            if (onboarding?.returnToLibrary() != true) finish()
+            return
+        }
         if(fullscreen!=null){closeFullscreen();return}
         web.evaluateJavascript("""(()=>{const modal=[...document.querySelectorAll('[role=dialog],[role=menu]')].some(el=>el.getClientRects().length>0);const viewer=document.querySelector('#viewer:not(.hidden)');if(modal||viewer){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true;}if(typeof screen!=='undefined'&&screen==='collectionScreen'&&typeof closeAlbum==='function'){closeAlbum();return true;}return false;})()"""){value->if(value!="true"){if(web.canGoBack())web.goBack()else AlertDialog.Builder(uiContext).setMessage("Закрыть Lumi?").setPositiveButton("Закрыть"){_,_->finish()}.setNegativeButton("Остаться",null).show()}}
     }

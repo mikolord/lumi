@@ -66,4 +66,35 @@ class UpdateDownloadTest {
         } catch (error: UpdateFailure) { assertTrue(error.message!!.contains("503")) }
         assertTrue(java.io.File(dir, "apk").listFiles()!!.isEmpty())
     }
+
+    @Test fun delayedInstallRevalidatesCachedApkWithoutDownloadingAnotherCopy() = scenario { server, dir ->
+        val data = "signed fixture"
+        val hash = UpdateDownload.hash(data.toByteArray())
+        server.enqueue(MockResponse().setBody(data))
+        server.enqueue(MockResponse().setResponseCode(404))
+        var validations = 0
+        repeat(2) {
+            val file = UpdateDownload.fetch(OkHttpClient(), dir, server.url("/apk").toString(), 20, hash, {}) {
+                validations++
+                assertEquals(data, it.readText())
+            }
+            assertTrue(file.isFile)
+        }
+        assertEquals(2, validations)
+        assertEquals(1, server.requestCount)
+        assertEquals(1, java.io.File(dir, "apk").listFiles()!!.size)
+    }
+
+    @Test fun changedCacheEntryIsReplacedBeforeInstallerSeesIt() = scenario { server, dir ->
+        val data = "signed fixture"
+        val hash = UpdateDownload.hash(data.toByteArray())
+        server.enqueue(MockResponse().setBody(data))
+        server.enqueue(MockResponse().setBody(data))
+        val first = UpdateDownload.fetch(OkHttpClient(), dir, server.url("/apk").toString(), 20, hash, {}) {}
+        first.writeText("modified after permission prompt")
+        UpdateDownload.fetch(OkHttpClient(), dir, server.url("/apk").toString(), 20, hash, {}) {
+            assertEquals(data, it.readText())
+        }
+        assertEquals(2, server.requestCount)
+    }
 }

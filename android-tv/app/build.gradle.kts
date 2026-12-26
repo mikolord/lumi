@@ -5,20 +5,28 @@ plugins {
 
 android {
     namespace = "club.netcraze.phototv"
+    buildToolsVersion = "35.0.1"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
+    // Keep test installs and their update channel separate from the original signed app.
+    val sideBySide = providers.gradleProperty("lumiPreview").orNull == "true"
     defaultConfig {
         applicationId = "club.netcraze.lumi"
+        manifestPlaceholders["lumiLabel"] = if (sideBySide) "Lumi Beta" else "@string/app_name"
         minSdk = 26
         targetSdk = 34
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 18
-        versionName = "0.8.0-beta1"
+        versionCode = 20
+        versionName = "0.9.0-beta2"
     }
 
     buildTypes {
+        debug {
+            if (sideBySide) applicationIdSuffix = ".preview"
+        }
         release {
             isMinifyEnabled = false
+            if (sideBySide) applicationIdSuffix = ".beta"
         }
     }
 

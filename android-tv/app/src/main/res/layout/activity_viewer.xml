@@ -32,11 +32,14 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
+        android:layout_marginStart="32dp"
+        android:layout_marginEnd="32dp"
+        android:layout_marginBottom="24dp"
         android:orientation="vertical"
-        android:background="@drawable/overlay_bg"
+        android:background="@drawable/tv_glass"
         android:paddingStart="32dp"
         android:paddingEnd="32dp"
-        android:paddingTop="36dp"
+        android:paddingTop="20dp"
         android:paddingBottom="20dp">
 
         <TextView
@@ -96,8 +99,9 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:id="@+id/viewerHint"
             android:text="@string/viewer_hint"
-            android:textColor="#8A8F98"
-            android:textSize="13sp" />
+            android:textColor="#CBCBD1"
+            android:textSize="14sp" />
     </LinearLayout>
 </FrameLayout>

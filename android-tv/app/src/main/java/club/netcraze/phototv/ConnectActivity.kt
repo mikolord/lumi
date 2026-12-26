@@ -43,6 +43,7 @@ class ConnectActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        useTvWindow()
         setContentView(R.layout.activity_connect)
 
         session = (application as App).session
@@ -66,6 +67,7 @@ class ConnectActivity : Activity() {
         inputServer.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {
                 if (!programmaticEdit) serverTouched = true
+                if (pairingActive || qrImage.visibility == View.VISIBLE) stopPairingUi()
             }
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -82,7 +84,11 @@ class ConnectActivity : Activity() {
         buttonManual.setOnClickListener { showManual() }
 
         // Если логин и пароль уже сохранены — сразу показываем ручную форму.
-        if (session.prefillLogin.isNotEmpty()) showManual()
+        when {
+            session.prefillLogin.isNotEmpty() -> showManual()
+            session.prefillServer.isNotEmpty() -> buttonQr.requestFocus()
+            else -> buttonScan.requestFocus()
+        }
     }
 
     override fun onStop(){
@@ -98,15 +104,44 @@ class ConnectActivity : Activity() {
         super.onDestroy()
     }
 
+    private enum class LoginPanel { CHOICE, MANUAL, PAIR }
+    private var panel = LoginPanel.CHOICE
+    private fun displayPanel(next: LoginPanel) {
+        panel = next
+        fun visible(id: Int, show: Boolean) {
+            findViewById<View>(id).visibility = if (show) View.VISIBLE else View.GONE
+        }
+        visible(R.id.pairDecor, next == LoginPanel.CHOICE)
+        visible(R.id.pairDescription, next == LoginPanel.CHOICE)
+        visible(R.id.pairTitle, next != LoginPanel.PAIR)
+        visible(R.id.manualBlock, next == LoginPanel.MANUAL)
+        visible(R.id.buttonManual, next != LoginPanel.MANUAL)
+        visible(R.id.buttonQr, next != LoginPanel.PAIR)
+        buttonQr.setBackgroundResource(if (next == LoginPanel.MANUAL) R.drawable.tv_control else R.drawable.tv_primary)
+    }
+
     private fun showManual() {
-        manualBlock.visibility = View.VISIBLE
+        stopPairingUi()
+        displayPanel(LoginPanel.MANUAL)
+        statusText.visibility = View.GONE
         inputLogin.requestFocus()
     }
 
+    @Deprecated("Android TV remote")
+    override fun onBackPressed() {
+        if (panel != LoginPanel.CHOICE || pairingActive) {
+            stopPairingUi()
+            displayPanel(LoginPanel.CHOICE)
+            statusText.visibility = View.GONE
+            buttonQr.requestFocus()
+        } else super.onBackPressed()
+    }
+
+    internal fun canOfferUpdate() = !busy && !pairingActive && panel == LoginPanel.CHOICE &&
+        currentFocus !is EditText
+
     private fun normalizedServer(): String {
-        var url = inputServer.text.toString().trim()
-        if (url.isNotEmpty() && !url.startsWith("http://") && !url.startsWith("https://")) url = "http://$url"
-        return url.trimEnd('/')
+        return runCatching { MobilePolicy.origin(inputServer.text.toString()) }.getOrDefault("")
     }
 
     private fun setBusy(value: Boolean) {
@@ -126,7 +161,7 @@ class ConnectActivity : Activity() {
     private fun connect() {
         if (busy) return
         stopPairingUi()
-        val server = inputServer.text.toString().trim()
+        val server = normalizedServer()
         val login = inputLogin.text.toString().trim()
         val password = inputPassword.text.toString()
         if (server.isEmpty()) {
@@ -171,7 +206,8 @@ class ConnectActivity : Activity() {
             inputServer.requestFocus()
             return
         }
-        pairingActive = false
+        stopPairingUi()
+        displayPanel(LoginPanel.CHOICE)
         val generation=pairGeneration.incrementAndGet()
         session.cancelPairing()
         setBusy(true)
@@ -210,7 +246,9 @@ class ConnectActivity : Activity() {
     }
 
     private fun showPairing(qrContent: String, code: String) {
-        val size = (180 * resources.displayMetrics.density).toInt()
+        displayPanel(LoginPanel.PAIR)
+        buttonManual.requestFocus()
+        val size = resources.getDimensionPixelSize(R.dimen.tv_connect_qr)
         val bitmap = QrCode.render(qrContent, size)
         if (bitmap != null) {
             qrImage.setImageBitmap(bitmap)
@@ -229,13 +267,24 @@ class ConnectActivity : Activity() {
         qrImage.visibility = View.GONE
         pairCode.visibility = View.GONE
         pairHint.visibility = View.GONE
+        if (panel == LoginPanel.PAIR) {
+            displayPanel(LoginPanel.CHOICE)
+            statusText.visibility = View.GONE
+        }
+    }
+
+    private fun expirePairing(generation: Int) {
+        if (generation != pairGeneration.get() || isDestroyed) return
+        stopPairingUi()
+        showStatus(getString(R.string.pair_expired))
+        buttonQr.requestFocus()
     }
 
     private fun pollPairing(id: String, secret: String, expires: Long,generation:Int) {
         while (pairingActive&&generation==pairGeneration.get()&&!isDestroyed) {
             if (expires > 0 && System.currentTimeMillis() / 1000 >= expires) {
                 pairingActive = false
-                runOnUiThread { showStatus(getString(R.string.pair_expired)) }
+                runOnUiThread { expirePairing(generation) }
                 return
             }
             try {
@@ -245,9 +294,11 @@ class ConnectActivity : Activity() {
                     // Сервер уже поставил cookie photo_account — проверяем статус и входим.
                     val status = session.fetchStatus()
                     if (!status.optBoolean("authenticated", false)) throw IOException("not authenticated")
+                    if (generation != pairGeneration.get() || isDestroyed) return
                     session.saveAccountName(status.optString("name", ""))
                     pairingActive = false
                     runOnUiThread {
+                        if (generation != pairGeneration.get() || isDestroyed) return@runOnUiThread
                         startActivity(Intent(this, MainActivity::class.java))
                         finish()
                     }
@@ -257,7 +308,7 @@ class ConnectActivity : Activity() {
                 if(generation!=pairGeneration.get())return
                 if (error.statusCode == 404) {
                     pairingActive = false
-                    runOnUiThread { showStatus(getString(R.string.pair_expired)) }
+                    runOnUiThread { expirePairing(generation) }
                     return
                 }
                 // Прочие ошибки сервера — пробуем дальше, пока QR не истёк.
@@ -282,6 +333,7 @@ class ConnectActivity : Activity() {
 
     private fun startScan() {
         if (busy) return
+        stopPairingUi()
         setBusy(true)
         foundList.removeAllViews()
         showStatus(getString(R.string.scanning), isError = false)
@@ -308,14 +360,19 @@ class ConnectActivity : Activity() {
         // Найденный сервер сразу подставляем в поле, чтобы не вводить вручную.
         if (!serverTouched) {
             programmaticEdit = true
-            inputServer.setText(url.removePrefix("http://").removePrefix("https://"))
+            inputServer.setText(url)
             programmaticEdit = false
         }
-        val button = Button(this).apply {
-            text = "Сервер найден: $url — использовать"
+        val button = Button(this, null, 0, R.style.LumiTvButton).apply {
+            text = url
+            setBackgroundResource(R.drawable.tv_control)
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(-1, (48 * resources.displayMetrics.density).toInt()).apply {
+                topMargin = (8 * resources.displayMetrics.density).toInt()
+            }
             setOnClickListener {
                 programmaticEdit = true
-                inputServer.setText(url.removePrefix("http://").removePrefix("https://"))
+                inputServer.setText(url)
                 programmaticEdit = false
                 buttonQr.requestFocus()
             }

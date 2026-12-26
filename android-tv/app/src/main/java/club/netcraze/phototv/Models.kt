@@ -178,3 +178,13 @@ fun formatMonthYear(iso: String?): String {
         ""
     }
 }
+
+internal fun tvFileCount(count: Int): String {
+    val word = when {
+        count % 100 in 11..14 -> "файлов"
+        count % 10 == 1 -> "файл"
+        count % 10 in 2..4 -> "файла"
+        else -> "файлов"
+    }
+    return "$count $word"
+}

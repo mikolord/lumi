@@ -65,13 +65,20 @@ class UniversalDeviceTest {
   }finally{pool.shutdownNow();pool.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS);context.deleteDatabase(name)}
  }
  @Test fun mobileWebSessionAndDurableUploadUseTheSameVerifiedAccount(){
+  val checking = java.util.concurrent.CountDownLatch(1)
+  val continueUpload = java.util.concurrent.CountDownLatch(1)
   val server=MockWebServer();val uploaded=AtomicReference<RecordedRequest?>();val owner="device-test-${UUID.randomUUID()}"
   server.dispatcher=object:Dispatcher(){override fun dispatch(request:RecordedRequest):MockResponse {
    return when {
     request.path=="/" -> MockResponse().setHeader("Content-Type","text/html").addHeader("Set-Cookie","photo_account=fixture; Path=/; HttpOnly").addHeader("Set-Cookie","photo_csrf=fixture; Path=/; HttpOnly").setBody("<html><body><div class='account-storage'>Test library</div><script>window.PhotoManage={open:function(){}};</script></body></html>")
     request.path=="/api/account/status" -> MockResponse().setHeader("Content-Type","application/json").setBody("{\"authenticated\":true,\"id\":\"$owner\",\"name\":\"Emulator\",\"csrf\":\"fixture\"}")
     request.path?.startsWith("/api/assets/upload-status")==true -> MockResponse().setBody("{\"complete\":false}")
-    request.path=="/api/assets/check" -> MockResponse().setBody("{\"duplicate\":false}")
+    request.path=="/api/assets/check" -> {
+     checking.countDown()
+     if (continueUpload.await(15, java.util.concurrent.TimeUnit.SECONDS))
+      MockResponse().setBody("{\"duplicate\":false}")
+     else MockResponse().setResponseCode(504)
+    }
     request.path=="/api/assets/upload" -> {uploaded.set(request);MockResponse().setBody("{\"id\":1,\"duplicate\":false}")}
     else -> MockResponse().setResponseCode(404)
    }
@@ -89,13 +96,25 @@ class UniversalDeviceTest {
    val account=accounts.read()!!
    MobileUploadStore(context).use{db->assertTrue(db.add(context,image,account.queueKey))}
    MobileUploads.enqueue(context)
+   assertTrue("Upload did not enter duplicate check", checking.await(30, java.util.concurrent.TimeUnit.SECONDS))
+   val instrumentation = InstrumentationRegistry.getInstrumentation()
+   instrumentation.runOnMainSync {
+    val mobile = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+     .filterIsInstance<MobileActivity>().first()
+    assertTrue(mobile.moveTaskToBack(true))
+   }
+   instrumentation.waitForIdleSync()
+   continueUpload.countDown()
    waitFor{MobileUploadStore(context).use{it.list(account.queueKey).firstOrNull()?.state=="done"}}
    val request=uploaded.get()!!
    assertEquals("photo_account=fixture; photo_csrf=fixture",request.getHeader("Cookie"))
    assertEquals("fixture",request.getHeader("X-Photo-CSRF"));assertTrue(request.bodySize>0)
    InstrumentationRegistry.getInstrumentation().runOnMainSync{activity.finish()}
   }finally{
-   InstrumentationRegistry.getInstrumentation().runOnMainSync{ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).filterIsInstance<MobileActivity>().forEach{it.finish()}}
+   continueUpload.countDown()
+   InstrumentationRegistry.getInstrumentation().runOnMainSync{listOf(Stage.RESUMED, Stage.STOPPED, Stage.PAUSED).flatMap {
+     ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(it)
+    }.filterIsInstance<MobileActivity>().forEach { it.finish() }}
    MobileAccountStore(context).clear();preferences.edit().remove("server").commit()
    WorkManager.getInstance(context).cancelUniqueWork("lumi-mobile-uploads").result.get()
    context.contentResolver.delete(image,null,null);server.shutdown()

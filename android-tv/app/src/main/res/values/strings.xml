@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">lumi</string>
-    <string name="connect_title">lumi</string>
-    <string name="connect_subtitle">Домашняя фототека на телевизоре</string>
-    <string name="server_hint">Адрес сервера, например 192.168.1.100:8098</string>
+    <string name="app_name">Lumi</string>
+    <string name="connect_title">Lumi</string>
+    <string name="connect_subtitle">Фото и видео на большом экране</string>
+    <string name="server_hint">Домен или IP-адрес</string>
     <string name="login_hint">Логин</string>
     <string name="password_hint">Пароль</string>
     <string name="connect_button">Подключиться</string>
@@ -29,22 +29,25 @@
     <string name="pin_hint">Код-пароль</string>
     <string name="pin_open">Открыть</string>
     <string name="cancel">Отмена</string>
+    <string name="tv_profile_details">Аккаунт: %1$s\nСервер: %2$s\nВерсия приложения: %3$s</string>
+    <string name="tv_cache_brief">Кэш: %1$.1f из 256 МБ</string>
+    <string name="tv_cache_details">Кэш миниатюр: %1$.1f МБ из 256 МБ\nСохраняется на телевизоре при просмотре</string>
+    <string name="profile_clear_cache">Очистить кэш</string>
     <string name="profile_refresh">Обновить медиатеку</string>
     <string name="profile_update">Проверить обновление</string>
     <string name="profile_logout">Выйти из аккаунта</string>
-    <string name="update_available">⬇ Доступно обновление %1$s — нажми, чтобы установить</string>
     <string name="update_checking">Проверяем обновления…</string>
     <string name="update_none">Обновлений нет — у тебя последняя версия</string>
-    <string name="viewer_hint">◀ ▶ — листать · удерживать — перемотка · OK — пауза · ▼ — режим кадра · Назад — закрыть</string>
+    <string name="viewer_hint">◀ ▶  Листать     ·     OK  Панель     ·     ▲  Слайд-шоу     ·     Назад  Закрыть</string>
     <string name="error_prefix">Ошибка: </string>
     <string name="qr_login_button">Войти по QR</string>
     <string name="pair_starting">Создаём QR для входа…</string>
-    <string name="pair_hint">На телефоне: Профиль → Устройства и вход по QR → отсканируй этот код и сверь цифры</string>
+    <string name="pair_hint">В профиле Lumi на телефоне открой «Вход по QR». Сверь код и подтверди вход.</string>
     <string name="pair_waiting">Ждём подтверждение на телефоне…</string>
     <string name="pair_expired">QR-код истёк. Нажми «Войти по QR» ещё раз.</string>
     <string name="pair_need_server">Сначала укажи адрес сервера или найди его в сети</string>
-    <string name="grid_view_tiny">Вид: очень мелкий</string>
-    <string name="grid_view_small">Вид: мелкий</string>
-    <string name="grid_view_medium">Вид: средний</string>
-    <string name="grid_view_large">Вид: крупный</string>
+    <string name="grid_view_tiny">Компактно</string>
+    <string name="grid_view_small">Мелко</string>
+    <string name="grid_view_medium">Средне</string>
+    <string name="grid_view_large">Крупно</string>
 </resources>

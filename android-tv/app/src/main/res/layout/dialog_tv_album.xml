@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:background="@drawable/tv_panel"
+    android:padding="26dp">
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/pin_title"
+        android:textSize="25sp"
+        android:textStyle="bold"
+        android:textColor="@color/text" />
+    <TextView
+        style="@style/LumiTvHelp"
+        android:layout_marginTop="8dp"
+        android:text="@string/pin_message" />
+    <EditText
+        android:id="@+id/albumPin"
+        style="@style/LumiTvInput"
+        android:layout_marginTop="18dp"
+        android:inputType="numberPassword"
+        android:importantForAutofill="no"
+        android:saveEnabled="false"
+        android:imeOptions="actionDone"
+        android:hint="@string/pin_hint" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginTop="18dp">
+        <Button
+            android:id="@+id/cancelPin"
+            style="@style/LumiTvButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_marginEnd="6dp"
+            android:text="@string/cancel" />
+        <Button
+            android:id="@+id/submitPin"
+            style="@style/LumiTvButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/tv_primary"
+            android:text="@string/pin_open" />
+    </LinearLayout>
+</LinearLayout>

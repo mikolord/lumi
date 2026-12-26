@@ -10,10 +10,64 @@ import android.provider.DocumentsContract
 import java.util.UUID
 
 internal data class MobileUpload(val id: String, val uri: String, val name: String, val size: Long, val mime: String, val auth: String, val state: String, val error: String, val source: String="manual")
-internal class MobileUploadStore(context: Context, name:String="lumi-mobile-uploads.db") : SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+internal class MobileUploadStore(context: Context, name:String="lumi-mobile-uploads.db") : SQLiteOpenHelper(context.applicationContext, name, null, 2) {
     init { setWriteAheadLoggingEnabled(true) }
-    override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,uri TEXT NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,mime TEXT NOT NULL,auth TEXT NOT NULL,revision TEXT NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',source TEXT NOT NULL DEFAULT 'manual',visible INTEGER NOT NULL DEFAULT 1,UNIQUE(auth,uri,revision))");db.execSQL("CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(auth,state)") }
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+    override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,uri TEXT NOT NULL,name TEXT NOT NULL,size INTEGER NOT NULL,mime TEXT NOT NULL,auth TEXT NOT NULL,revision TEXT NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',source TEXT NOT NULL DEFAULT 'manual',visible INTEGER NOT NULL DEFAULT 1,in_batch INTEGER NOT NULL DEFAULT 0,UNIQUE(auth,uri,revision))");db.execSQL("CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(auth,state)") }
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) db.execSQL("ALTER TABLE jobs ADD COLUMN in_batch INTEGER NOT NULL DEFAULT 0")
+    }
+
+    /** Mark the full queue, including jobs outside the worker's 100-item read window. */
+    @Synchronized fun beginBatch(auth: String, auto: Boolean) {
+        val db = writableDatabase
+        val eligible = if (auto) "" else " AND source='manual'"
+        db.beginTransactionNonExclusive()
+        try {
+            val continuing = db.rawQuery(
+                "SELECT 1 FROM jobs WHERE auth=? AND state='pending' AND in_batch=1$eligible LIMIT 1",
+                arrayOf(auth)
+            ).use { it.moveToFirst() }
+            if (!continuing) db.execSQL("UPDATE jobs SET in_batch=0 WHERE auth=? AND in_batch=1", arrayOf(auth))
+            db.execSQL("UPDATE jobs SET in_batch=1 WHERE auth=? AND state='pending' AND in_batch=0$eligible", arrayOf(auth))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    @Synchronized fun progress(auth: String, auto: Boolean, currentId: String): MobileQueueProgress {
+        val filter = if (auto) "" else " AND (source='manual' OR state!='pending')"
+        var pending = 0
+        var processed = 0
+        var repeats = 0
+        var errors = 0
+        var batchDone = 0
+        var activePending = false
+        var currentPending = false
+        readableDatabase.rawQuery(
+            "SELECT state,in_batch,COUNT(*),MAX(id=?) FROM jobs " +
+                "WHERE auth=? AND visible=1$filter GROUP BY state,in_batch", arrayOf(currentId, auth)
+        ).use { rows ->
+            while (rows.moveToNext()) {
+                val state = rows.getString(0)
+                val inBatch = rows.getInt(1) != 0
+                val count = rows.getInt(2)
+                when (state) {
+                    "pending" -> {
+                        pending += count
+                        activePending = activePending || inBatch
+                        currentPending = currentPending || rows.getInt(3) != 0
+                    }
+                    "error" -> errors += count
+                    "duplicate", "done" -> {
+                        processed += count
+                        if (state == "duplicate") repeats += count
+                        if (inBatch) batchDone += count
+                    }
+                }
+            }
+        }
+        return MobileQueueProgress(pending, processed, repeats, errors,
+            if (activePending) batchDone else 0, currentPending)
+    }
     @Synchronized fun add(context: Context, uri: Uri, auth: String, revision: String = ""): Boolean {
         require(uri.scheme == "content" && uri.toString().length<16384 && auth.isNotEmpty())
         var name = ""; var size = -1L; var modified = revision

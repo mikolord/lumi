@@ -5,7 +5,9 @@
     android:layout_margin="6dp"
     android:focusable="true"
     android:clickable="true"
-    android:background="@drawable/tile_bg">
+    android:background="@drawable/tv_tile"
+    android:foreground="@drawable/tv_tile_focus"
+    android:clipToOutline="true">
 
     <ImageView
         android:id="@+id/cardCover"
@@ -28,7 +30,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:orientation="vertical"
-        android:background="@drawable/overlay_bg"
+        android:background="@drawable/tv_caption"
         android:padding="10dp">
 
         <TextView

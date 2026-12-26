@@ -3,54 +3,71 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="@color/bg">
+    android:background="#080809">
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="80dp"
         android:orientation="horizontal"
-        android:gravity="center_vertical">
-
+        android:gravity="center_vertical"
+        android:paddingHorizontal="28dp"
+        android:paddingTop="14dp"
+        android:paddingBottom="10dp">
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <ImageView
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/lumi_logo_mask"
+                android:clipToOutline="true"
+                android:src="@drawable/lumi_logo_art"
+                android:contentDescription="@string/app_name" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:text="Lumi"
+                android:letterSpacing="-0.045"
+                android:textStyle="bold"
+                android:textColor="@color/text"
+                android:textSize="26sp"
+                android:id="@+id/tvBrand"/>
+        </LinearLayout>
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/tabs"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:paddingStart="28dp"
-            android:paddingEnd="28dp"
-            android:clipToPadding="false" />
-
-        <TextView
-            android:id="@+id/gridSizeButton"
             android:layout_width="wrap_content"
             android:layout_height="match_parent"
-            android:layout_marginEnd="28dp"
-            android:background="@drawable/tab_bg"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:text="@string/grid_view_medium"
-            android:textColor="@color/text_dim"
-            android:textSize="15sp" />
+            android:padding="4dp"
+            android:background="@drawable/tv_dock"
+            android:clipToOutline="true"
+            android:overScrollMode="never" />
+        <FrameLayout
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="match_parent">
+            <TextView
+                android:id="@+id/gridSizeButton"
+                android:drawableStart="@drawable/ic_lumi_grid"
+                android:drawablePadding="9dp"
+                android:drawableTint="@color/text"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:layout_gravity="end"
+                android:background="@drawable/tv_control"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="16dp"
+                android:singleLine="true"
+                android:text="@string/grid_view_medium"
+                android:textColor="@color/text"
+                android:textSize="15sp" />
+        </FrameLayout>
     </LinearLayout>
-
-    <TextView
-        android:id="@+id/updateBanner"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="28dp"
-        android:layout_marginEnd="28dp"
-        android:layout_marginBottom="8dp"
-        android:background="@drawable/tab_bg"
-        android:clickable="true"
-        android:focusable="true"
-        android:gravity="center"
-        android:padding="12dp"
-        android:textColor="@color/accent"
-        android:textSize="17sp"
-        android:visibility="gone" />
 
     <LinearLayout
         android:id="@+id/headerRow"
@@ -65,6 +82,10 @@
 
         <Button
             android:id="@+id/headerBack"
+            style="@style/LumiTvButton"
+            android:background="@drawable/tv_control"
+            android:textColor="@android:color/white"
+            android:paddingHorizontal="20dp"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/back" />
@@ -100,7 +121,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center"
-            android:background="@drawable/badge_bg"
+            android:background="@drawable/tv_badge"
             android:paddingStart="26dp"
             android:paddingEnd="26dp"
             android:paddingTop="12dp"
@@ -114,53 +135,80 @@
             android:id="@+id/profileView"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:padding="40dp"
-            android:visibility="gone">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
+            android:visibility="gone"
+            android:paddingHorizontal="32dp"
+            android:paddingVertical="18dp">
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/tab_profile"
-                android:textColor="@color/text"
-                android:textSize="30sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/profileInfo"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
-                android:lineSpacingMultiplier="1.4"
-                android:textColor="@color/text_dim"
-                android:textSize="17sp" />
-
-            <Button
-                android:id="@+id/profileRefresh"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="28dp"
-                android:minWidth="280dp"
-                android:text="@string/profile_refresh" />
-
-            <Button
-                android:id="@+id/profileUpdate"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:minWidth="280dp"
-                android:text="@string/profile_update" />
-
-            <TextView android:id="@+id/cacheInfo" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="22dp" android:textColor="@color/text_dim" android:textSize="16sp" />
-            <Button android:id="@+id/profileClearCache" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:minWidth="280dp" android:text="Очистить кэш миниатюр" />
-            <Button
-                android:id="@+id/profileLogout"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:minWidth="280dp"
-                android:text="@string/profile_logout" />
-        </LinearLayout>
+                android:orientation="horizontal">
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:layout_marginEnd="22dp"
+                    android:orientation="vertical"
+                    android:background="@drawable/tv_panel"
+                    android:padding="26dp">
+                    <ImageView
+                        android:id="@+id/profileArtwork"
+                        android:layout_width="56dp"
+                        android:layout_height="56dp"
+                        android:clipToOutline="true"
+                        android:background="@drawable/lumi_logo_mask"
+                        android:src="@drawable/lumi_logo_art"
+                        android:contentDescription="@null" />
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:text="@string/tab_profile"
+                        android:textColor="@color/text"
+                        android:textSize="28sp"
+                        android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/profileInfo"
+                        style="@style/LumiTvHelp"
+                        android:layout_marginTop="12dp"
+                        android:lineSpacingExtra="4dp"
+                        android:textSize="16sp" />
+                    <TextView
+                        android:id="@+id/cacheInfo"
+                        style="@style/LumiTvHelp"
+                        android:layout_marginTop="15dp" />
+                </LinearLayout>
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical"
+                    android:background="@drawable/tv_panel"
+                    android:padding="22dp">
+                    <Button
+                        android:id="@+id/profileRefresh"
+                        style="@style/LumiTvButton"
+                        android:drawableStart="@drawable/ic_lumi_sync"
+                        android:text="@string/profile_refresh" />
+                    <Button
+                        android:id="@+id/profileUpdate"
+                        style="@style/LumiTvButton"
+                        android:layout_marginTop="12dp"
+                        android:drawableStart="@drawable/ic_lumi_tv"
+                        android:text="@string/profile_update" />
+                    <Button
+                        android:id="@+id/profileClearCache"
+                        style="@style/LumiTvButton"
+                        android:layout_marginTop="12dp"
+                        android:drawableStart="@drawable/ic_lumi_storage"
+                        android:text="@string/profile_clear_cache" />
+                    <Button
+                        android:id="@+id/profileLogout"
+                        style="@style/LumiTvButton"
+                        android:layout_marginTop="24dp"
+                        android:textColor="#FFFF857F"
+                        android:text="@string/profile_logout" />
+                </LinearLayout>
+            </LinearLayout>
         </ScrollView>
 
         <ProgressBar
