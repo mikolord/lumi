@@ -80,8 +80,31 @@ class MainActivity : Activity() {
     private var knownVaultGeneration=0L
     private lateinit var dateHighlight: TvDateHighlight
     private fun regularItems()=library?.regularItems.orEmpty()
-    override fun onStart(){super.onStart();if(::session.isInitialized&&::grid.isInitialized&&knownVaultGeneration!=session.vaultGeneration){knownVaultGeneration=session.vaultGeneration;library=library?.let{it.copy(items=it.items.filter{item->!item.isHidden},hasLockedHidden=it.hasLockedHidden||it.items.any{item->item.isHidden})};if(screen==Screen.ITEMS&&openedCard?.id=="hidden")showCollections();loadLibrary()}}
+    private val refreshLibrary = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            if (screen == Screen.LIBRARY && !dateTimeline.isOpen && grid.scrollState == RecyclerView.SCROLL_STATE_IDLE)
+                loadLibrary(silent = true)
+            bubbleHandler.postDelayed(this, 120_000L)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!::session.isInitialized || !::grid.isInitialized) return
+        session.gridImages.setWarming(true)
+        bubbleHandler.postDelayed(refreshLibrary, 120_000L)
+        if (knownVaultGeneration != session.vaultGeneration) {
+            knownVaultGeneration = session.vaultGeneration
+            library = library?.let { it.copy(items = it.items.filter { item -> !item.isHidden },
+                hasLockedHidden = it.hasLockedHidden || it.items.any { item -> item.isHidden }) }
+            if (screen == Screen.ITEMS && openedCard?.id == "hidden") showCollections()
+            loadLibrary()
+        }
+    }
     override fun onStop() {
+        bubbleHandler.removeCallbacks(refreshLibrary)
+        if (::session.isInitialized) session.gridImages.setWarming(false)
         if (::dateTimeline.isInitialized) dateTimeline.dismiss(false)
         if (::dateHighlight.isInitialized) dateHighlight.clear()
         super.onStop()
@@ -219,7 +242,7 @@ class MainActivity : Activity() {
 
         findViewById<Button>(R.id.profileClearCache).setOnClickListener{button->
             button.isEnabled=false;findViewById<TextView>(R.id.cacheInfo).text="Очищаем кэш…"
-            Thread{session.thumbnails.clear();runOnUiThread{if(!isDestroyed){button.isEnabled=true;updateProfileInfo()}}}.start()
+            Thread{session.gridImages.clearImages();runOnUiThread{if(!isDestroyed){button.isEnabled=true;updateProfileInfo()}}}.start()
         }
         loadLibrary()
     }
@@ -617,21 +640,36 @@ class MainActivity : Activity() {
 
     // ---------- Загрузка ----------
 
-    private fun loadLibrary() {
+    private fun loadLibrary(silent: Boolean = false) {
         if (loading) return
         loading = true
-        progress.visibility = View.VISIBLE
-        emptyText.visibility = View.GONE
+        if (!silent) {
+            progress.visibility = View.VISIBLE
+            emptyText.visibility = View.GONE
+        }
+        // The first grid must not wait for face indexing or a slow /api/people response.
+        val showGridFirst = !silent && library == null && screen == Screen.LIBRARY
+        val loadEpoch = session.accessGeneration
         Thread {
-            val loadEpoch=session.accessGeneration
             try {
                 val parsed = parseLibrary(session.library(), session.accountName)
+                if (loadEpoch != session.accessGeneration) return@Thread
+                if (showGridFirst) onLoaded(parsed, emptyList(), false, loadEpoch)
                 val parsedPeople = try {
                     parsePeople(session.people())
                 } catch (_: Exception) {
                     emptyList()
                 }
-                if(loadEpoch==session.accessGeneration)onLoaded(parsed, parsedPeople)
+                if (showGridFirst) {
+                    runOnUiThread {
+                        if (isDestroyed || isFinishing || loadEpoch != session.accessGeneration ||
+                            library !== parsed || people == parsedPeople) return@runOnUiThread
+                        people = parsedPeople
+                        if (screen == Screen.COLLECTIONS) cardAdapter.submitList(buildCards())
+                    }
+                } else if (loadEpoch == session.accessGeneration) {
+                    onLoaded(parsed, parsedPeople, silent, loadEpoch)
+                }
             } catch (error: UnauthorizedException) {
                 if(loadEpoch!=session.accessGeneration||isDestroyed||isFinishing)return@Thread
                 session.clearSession()
@@ -641,6 +679,7 @@ class MainActivity : Activity() {
                     if(isDestroyed||isFinishing)return@runOnUiThread
                     loading = false
                     progress.visibility = View.GONE
+                    if (silent && library != null) return@runOnUiThread
                     emptyText.visibility = View.VISIBLE
                     emptyText.text = getString(R.string.error_prefix) + (error.message ?: "нет связи") +
                         "\n\nОткрой «Профиль» и нажми «Обновить медиатеку», когда сервер будет доступен."
@@ -649,9 +688,13 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun onLoaded(parsed: Library, parsedPeople: List<Person>) {
+    private fun onLoaded(parsed: Library, parsedPeople: List<Person>, silent: Boolean, epoch: Long) {
         runOnUiThread {
-            if(isDestroyed||isFinishing)return@runOnUiThread
+            if (isDestroyed || isFinishing || epoch != session.accessGeneration) return@runOnUiThread
+            if (silent && (screen != Screen.LIBRARY || (library == parsed && people == parsedPeople))) {
+                loading = false
+                return@runOnUiThread
+            }
             pendingScrollState=if(screen==Screen.LIBRARY||screen==Screen.ITEMS)grid.layoutManager?.onSaveInstanceState()else null
             knownVaultGeneration=session.vaultGeneration
             loading = false
@@ -681,6 +724,15 @@ class MainActivity : Activity() {
 
     internal fun canOfferUpdate() = ::dateTimeline.isInitialized && !dateTimeline.isOpen &&
         (screen == Screen.LIBRARY || screen == Screen.COLLECTIONS || screen == Screen.PROFILE)
+}
+
+// Decode at the real view size. A forced fade on cache hits makes a recycled tile look empty.
+private fun ImageView.loadGrid(url: String) {
+    load(url) {
+        scale(coil.size.Scale.FILL)
+        precision(coil.size.Precision.EXACT)
+        crossfade(false)
+    }
 }
 
 // ---------- Адаптеры ----------
@@ -785,7 +837,7 @@ private class CardAdapter(val session: Session, val onClick: (Card) -> Unit) :
         val card = getItem(position)
         if (card.coverPath != null && !card.locked) {
             holder.cover.visibility = View.VISIBLE
-            holder.cover.load(session.mediaUrl(card.coverPath)) { crossfade(130) }
+            holder.cover.loadGrid(session.mediaUrl(card.coverPath))
         } else {
             holder.cover.visibility = View.GONE
             holder.cover.setImageDrawable(null)
@@ -842,10 +894,7 @@ private class MediaAdapter(val onClick: (MediaItem) -> Unit) :
         applyTileHeight(holder.itemView)
         val item = getItem(position)
         val app = holder.itemView.context.applicationContext as App
-        val path = if (tileHeightDp > 200 && !item.isHidden) item.previewPath else item.thumbnailPath
-        holder.thumb.load(app.session.mediaUrl(path)) {
-            crossfade(160)
-        }
+        holder.thumb.loadGrid(app.session.mediaUrl(item.thumbnailPath))
         if (item.isVideo) {
             holder.videoBadge.visibility = View.VISIBLE
             holder.videoBadge.text = "▶ " + (item.durationSec?.let { formatDuration(it) } ?: "")

@@ -15,52 +15,143 @@ import javax.crypto.spec.SecretKeySpec
 
 internal data class ThumbnailPermit(val owner: String, val tag: String, val key: ByteArray)
 
-/** Only ciphertext is persisted; the server supplies a key after checking current access. */
-class ThumbnailCache(private val directory: File, private val maxBytes: Long = 256L * 1024 * 1024, private val maxEntries: Int = 20000) {
+/** Encrypted, access-ordered disk cache. Build the index once, not once per photo. */
+class ThumbnailCache(
+    private val directory: File,
+    private val maxBytes: Long = 768L * 1024 * 1024,
+    private val maxEntries: Int = 20000,
+) {
     private val lock = Any()
-    @Volatile var epoch: Long = 0; private set
-    private fun file(origin: String, id: Int, permit: ThumbnailPermit): File {
-        val input = "$origin|${permit.owner}|$id|${permit.tag}".toByteArray()
-        val name = MessageDigest.getInstance("SHA-256").digest(input).joinToString("") { "%02x".format(it) }
-        return File(directory, "$name.enc")
+    private val entries = LinkedHashMap<String, Long>(128, .75f, true)
+    private var indexed = false
+    private var total = 0L
+    @Volatile var epoch: Long = 0
+        private set
+
+    private fun index() {
+        if (indexed) return
+        val files = directory.listFiles().orEmpty().filter {
+            if (it.name.endsWith(".tmp")) it.delete()
+            it.name.endsWith(".enc") && it.isFile
+        }.map { it to it.lastModified() }.sortedBy { it.second }
+        for ((file, _) in files) {
+            entries[file.name] = file.length().also { total += it }
+        }
+        indexed = true
+        trim()
     }
+
+    private fun trim() {
+        val it = entries.entries.iterator()
+        while ((total > maxBytes || entries.size > maxEntries) && it.hasNext()) {
+            val entry = it.next()
+            val file = File(directory, entry.key)
+            if (file.delete() || !file.exists()) {
+                total -= entry.value
+                it.remove()
+            }
+        }
+    }
+
+    private fun name(origin: String, id: Int, permit: ThumbnailPermit): String {
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest("$origin|${permit.owner}|$id|${permit.tag}".toByteArray())
+        val hex = "0123456789abcdef"
+        return buildString(68) {
+            hash.forEach { append(hex[(it.toInt() ushr 4) and 15]); append(hex[it.toInt() and 15]) }
+            append(".enc")
+        }
+    }
+
+    private fun forget(name: String) { total -= entries.remove(name) ?: 0L }
+
+    internal fun contains(origin: String, id: Int, permit: ThumbnailPermit): Boolean = synchronized(lock) {
+        index()
+        val key = name(origin, id, permit)
+        if (!entries.containsKey(key)) return@synchronized false
+        if (File(directory, key).isFile) return@synchronized true
+        forget(key)
+        false
+    }
+
+    internal fun hasRoomForWarmup(replacing: Boolean): Boolean = synchronized(lock) {
+        index()
+        (replacing || entries.size < maxEntries && total < maxBytes) &&
+            (!directory.exists() || directory.usableSpace > 256L * 1024 * 1024)
+    }
+
     internal fun read(origin: String, id: Int, permit: ThumbnailPermit): ByteArray? = synchronized(lock) {
-        val file = file(origin, id, permit)
-        if (!file.isFile) return@synchronized null
+        index()
+        val key = name(origin, id, permit)
+        val length = entries[key] ?: return@synchronized null
+        val file = File(directory, key)
         try {
+            require(length in 29L..(MAX_JPEG + 28L) && file.length() == length)
             val bytes = file.readBytes()
-            require(bytes.size in 29..(512 * 1024))
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(permit.key, "AES"), GCMParameterSpec(128, bytes.copyOfRange(0,12)))
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(permit.key, "AES"), GCMParameterSpec(128, bytes, 0, 12))
             cipher.updateAAD("${permit.owner}|$id|${permit.tag}".toByteArray())
-            cipher.doFinal(bytes.copyOfRange(12,bytes.size)).also { file.setLastModified(System.currentTimeMillis()) }
-        } catch (_: Exception) { file.delete(); null }
+            cipher.doFinal(bytes, 12, bytes.size - 12).also {
+                val now = System.currentTimeMillis()
+                if (now - file.lastModified() > 60_000L) file.setLastModified(now)
+            }
+        } catch (_: Exception) {
+            forget(key)
+            file.delete()
+            null
+        }
     }
-    internal fun write(origin: String, id: Int, permit: ThumbnailPermit, data: ByteArray, expectedEpoch: Long) = synchronized(lock) {
-        if (epoch != expectedEpoch || data.size > 400 * 1024) return@synchronized
+
+    internal fun write(origin: String, id: Int, permit: ThumbnailPermit, data: ByteArray, expectedEpoch: Long,
+                       warmOnly: Boolean = false): Boolean = synchronized(lock) {
+        if (epoch != expectedEpoch || data.isEmpty() || data.size > MAX_JPEG ||
+            data.size + 28 > maxBytes || maxEntries < 1) return@synchronized false
         try {
+            index()
             directory.mkdirs()
-            val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            val key = name(origin, id, permit)
+            if (warmOnly && (total + data.size + 28 > maxBytes || entries.size >= maxEntries)) return@synchronized false
+            if (directory.usableSpace < 64L * 1024 * 1024) return@synchronized false
+            val iv = ByteArray(12).also { random.nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(permit.key, "AES"), GCMParameterSpec(128, iv))
             cipher.updateAAD("${permit.owner}|$id|${permit.tag}".toByteArray())
-            val file = file(origin,id,permit)
             val temporary = File.createTempFile("thumb-", ".tmp", directory)
-            try { temporary.writeBytes(iv + cipher.doFinal(data)); if (!temporary.renameTo(file)) temporary.delete() } finally { temporary.delete() }
-            var total = directory.listFiles()?.sumOf { it.length() } ?: 0L
-            val entries = directory.listFiles()?.sortedBy { it.lastModified() }.orEmpty()
-            var count = entries.size
-            for (entry in entries) { if(total <= maxBytes && count <= maxEntries) break; val size=entry.length();if(entry.delete()){total-=size;count--} }
-        } catch (_: Exception) { /* A full disk must not prevent viewing an image. */ }
+            try {
+                temporary.outputStream().use { it.write(iv); it.write(cipher.doFinal(data)) }
+                if (!temporary.renameTo(File(directory, key))) return@synchronized false
+            } finally { temporary.delete() }
+            forget(key)
+            val size = data.size + 28L
+            entries[key] = size
+            total += size
+            trim()
+            entries.containsKey(key)
+        } catch (_: Exception) { false }
     }
-    fun clear() = synchronized(lock) { epoch++;directory.listFiles()?.forEach { it.delete() };Unit }
-    fun sizeBytes(): Long = synchronized(lock) { directory.listFiles()?.sumOf { it.length() } ?: 0L }
+
+    fun clear() = synchronized(lock) {
+        epoch++
+        entries.clear()
+        total = 0
+        indexed = true
+        directory.listFiles()?.forEach { it.delete() }
+        Unit
+    }
+
+    fun sizeBytes(): Long = synchronized(lock) { index(); total }
+
+    companion object {
+        const val MAX_JPEG = 2 * 1024 * 1024
+        private val random = SecureRandom()
+    }
 }
 
 internal class ThumbnailInterceptor(
     private val cache: ThumbnailCache,
     private val origin: () -> String,
     private val sessionEpoch: () -> Long,
+    private val grid: GridThumbnails? = null,
     private val verify: (Int) -> ThumbnailPermit,
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -68,6 +159,13 @@ internal class ThumbnailInterceptor(
         val match=Regex("^/media/(\\d+)/thumbnail$").matchEntire(request.url.encodedPath)
         if (request.method!="GET" || match==null || request.url.resolve("/")?.toString()?.trimEnd('/') != server) return chain.proceed(request)
         val id=match.groupValues[1].toInt();val generation=sessionEpoch();val cacheEpoch=cache.epoch
+        grid?.image(id, request.url.queryParameter("v"))?.let { jpeg ->
+            if (sessionEpoch() != generation || origin() != server) throw IOException("Сессия изменилась")
+            return Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").header("Cache-Control", "no-store")
+                .header("Content-Type", "image/jpeg").body(jpeg.toResponseBody("image/jpeg".toMediaType())).build()
+        }
+        // Compatibility with earlier servers that do not send a complete account manifest.
         val permit=verify(id)
         fun current() = sessionEpoch()==generation && origin()==server
         if(!current()) throw IOException("Сессия изменилась")

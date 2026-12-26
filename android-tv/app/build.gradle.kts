@@ -16,8 +16,8 @@ android {
         minSdk = 26
         targetSdk = 34
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 20
-        versionName = "0.9.0-beta2"
+        versionCode = 21
+        versionName = "0.9.0-beta3"
     }
 
     buildTypes {
@@ -59,6 +59,7 @@ dependencies {
 
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation(libs.okhttp)
     implementation(libs.coil)

@@ -8,6 +8,15 @@ const {JSDOM}=require('jsdom');
  w.File=File;w.PhotoManage={open:(...args)=>forwarded.push(args)};
  w.LumiAndroidBridge={postMessage(raw){const message=JSON.parse(raw);calls.push(message);let reply={id:message.id};if(message.op==='export-begin')reply.token='fixture';if(message.op==='export-chunk'&&rejectChunk)reply.error='Full storage';queueMicrotask(()=>w.LumiAndroidBridge.onmessage?.({data:JSON.stringify(reply)}));}};
  try{
+  const grid=fs.readFileSync(require('node:path').join(__dirname,'../app/src/main/assets/grid-thumbnails.js'),'utf8');
+  w.eval(grid);
+  w.PhotoVault={thumbnail:i=>'/media/'+i+'/thumbnail?v=23',preview:i=>'/media/'+i+'/preview'};
+  assert.equal(w.PhotoVault.thumbnail(3),'/media/3/preview?v=23&lumi-android-grid=1');
+  assert.equal(w.PhotoVault.preview(3),'/media/3/preview');
+  w.eval(grid);
+  w.PhotoVault={thumbnail:i=>i===10?'/media/shared/one/10/preview':'/media/'+i+'/thumbnail'};
+  assert.equal(w.PhotoVault.thumbnail(10),'/media/shared/one/10/preview');
+  assert.equal(w.PhotoVault.thumbnail(0),'/media/0/preview?lumi-android-grid=1');
   w.eval(fs.readFileSync(require('node:path').join(__dirname,'../app/src/main/assets/mobile-native.js'),'utf8'));
   w.LumiNative = {syncProgress:()=>{}}; // the website loads its own bridge after Android injection
   assert.equal(w.document.querySelectorAll('[data-lumi-native-settings]').length,1);

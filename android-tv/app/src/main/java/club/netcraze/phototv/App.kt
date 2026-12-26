@@ -7,6 +7,7 @@ import coil.ImageLoaderFactory
 class App : Application(), ImageLoaderFactory {
 
     internal val updates by lazy { AppUpdates(this) }
+    internal val mobileThumbnails by lazy { MobileThumbnails(this) }
 
     lateinit var session: Session
         private set
@@ -17,7 +18,7 @@ class App : Application(), ImageLoaderFactory {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             private var started=0
             override fun onActivityStarted(a:android.app.Activity){started++}
-            override fun onActivityStopped(a:android.app.Activity){started--;if(started==0&&!a.isChangingConfigurations)session.lockVault()}
+            override fun onActivityStopped(a:android.app.Activity){started--;if(started==0&&!a.isChangingConfigurations){session.lockVault();session.gridImages.invalidate()}}
             override fun onActivityCreated(a:android.app.Activity,b:android.os.Bundle?){}
             override fun onActivityResumed(a:android.app.Activity) { updates.resume(a) }
             override fun onActivityPaused(a:android.app.Activity) { updates.pause(a) }

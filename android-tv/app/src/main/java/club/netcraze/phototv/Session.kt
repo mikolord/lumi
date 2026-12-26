@@ -37,6 +37,9 @@ class Session(context: Context) {
     private val generation=java.util.concurrent.atomic.AtomicLong()
     private val requestEpoch=ThreadLocal<Long>()
     val thumbnails=ThumbnailCache(java.io.File(context.cacheDir,"lumi-thumbnails-v1"))
+    internal val gridImages = GridThumbnails(thumbnails,
+        GridSize.tv(maxOf(context.resources.displayMetrics.widthPixels, context.resources.displayMetrics.heightPixels)),
+        { GridJpeg.unmetered(context) }, GridJpeg::make)
     private val secrets=SecretStore(context)
     private fun originUrl()=baseUrl.toHttpUrlOrNull()
     private val cookieJar=OriginCookieJar(::originUrl, restoreCookies(), { cookies ->
@@ -71,7 +74,7 @@ class Session(context: Context) {
             val previous=requestEpoch.get();requestEpoch.set(generation.get())
             try{chain.proceed(chain.request())}finally{if(previous==null)requestEpoch.remove()else requestEpoch.set(previous)}
         }
-        .addInterceptor(ThumbnailInterceptor(thumbnails,{baseUrl},{generation.get()},::verifyThumbnail))
+        .addInterceptor(ThumbnailInterceptor(thumbnails,{baseUrl},{generation.get()},gridImages,::verifyThumbnail))
         .build()
     private fun verifyThumbnail(index:Int):ThumbnailPermit {
         val result=get("/api/thumbnails/verify?index=$index")
@@ -83,16 +86,16 @@ class Session(context: Context) {
         val url=text.toHttpUrlOrNull()?:throw IllegalArgumentException("Неверный адрес сервера")
         require(url.username.isEmpty()&&url.password.isEmpty()&&url.encodedPath=="/"&&url.query==null&&url.fragment==null){"Укажи адрес сервера без пути и пароля"}
         val next=url.toString().trimEnd('/')
-        if(next!=baseUrl){generation.incrementAndGet();cookieJar.clear();thumbnails.clear();savedPassword="";savedLogin="";accountName="";csrf="";vaultProtectionEnabled=true;vaultGeneration++;prefs.edit().remove("login").remove("accountName").apply()}
+        if(next!=baseUrl){generation.incrementAndGet();cookieJar.clear();gridImages.clear();savedPassword="";savedLogin="";accountName="";csrf="";vaultProtectionEnabled=true;vaultGeneration++;prefs.edit().remove("login").remove("accountName").apply()}
         baseUrl=next;prefs.edit().putString("baseUrl",baseUrl).apply()
     }
     fun configure(server:String,login:String,password:String){
         configureServer(server)
-        if(savedLogin!=login.trim()){generation.incrementAndGet();cookieJar.clear();thumbnails.clear()}
+        if(savedLogin!=login.trim()){generation.incrementAndGet();cookieJar.clear();gridImages.clear()}
         savedLogin=login.trim();savedPassword=password;prefs.edit().putString("login",savedLogin).apply()
     }
     fun saveAccountName(name:String){generation.incrementAndGet();accountName=name;prefs.edit().putString("accountName",name).apply()}
-    fun clearSession(){generation.incrementAndGet();cookieJar.clear();thumbnails.clear();savedPassword="";accountName="";csrf="";vaultProtectionEnabled=true;vaultGeneration++;prefs.edit().remove("accountName").remove("password").remove("vaultPin").apply()}
+    fun clearSession(){generation.incrementAndGet();cookieJar.clear();gridImages.clear();savedPassword="";accountName="";csrf="";vaultProtectionEnabled=true;vaultGeneration++;prefs.edit().remove("accountName").remove("password").remove("vaultPin").apply()}
     fun logout(){try{post("/api/account/logout",JSONObject())}finally{clearSession()}}
     fun lockVault(){cookieJar.removeVault();vaultGeneration++}
     fun cancelPairing(){for(call in client.dispatcher.runningCalls()+client.dispatcher.queuedCalls())if(call.request().url.encodedPath.startsWith("/api/tv/pair/"))call.cancel()}
@@ -111,7 +114,24 @@ class Session(context: Context) {
     }
 
     @Throws(IOException::class)
-    fun library(): JSONObject = get("/api/library")
+    fun library(): JSONObject {
+        val server = baseUrl
+        val epoch = generation.get()
+        val accountCookie = cookieJar.loadForRequest((server + "/api/library").toHttpUrl())
+            .firstOrNull { it.name == "photo_account" }
+        val json = get("/api/library")
+        if (server != baseUrl || generation.get() != epoch) throw IOException("Сессия изменилась")
+        val catalog = runCatching { GridCatalog.parse(json) }.getOrNull()
+        if (catalog == null || accountCookie == null) {
+            gridImages.invalidate()
+        } else {
+            val account = MobileAccount(server, "photo_account=${accountCookie.value}", catalog.owner, accountName)
+            gridImages.authorize(account, catalog) {
+                epoch == generation.get() && server == baseUrl && cookieJar.hasCookie(accountCookie)
+            }
+        }
+        return json
+    }
 
     @Throws(IOException::class)
     fun people(): JSONObject = get("/api/people")

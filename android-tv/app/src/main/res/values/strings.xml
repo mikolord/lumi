@@ -30,8 +30,8 @@
     <string name="pin_open">Открыть</string>
     <string name="cancel">Отмена</string>
     <string name="tv_profile_details">Аккаунт: %1$s\nСервер: %2$s\nВерсия приложения: %3$s</string>
-    <string name="tv_cache_brief">Кэш: %1$.1f из 256 МБ</string>
-    <string name="tv_cache_details">Кэш миниатюр: %1$.1f МБ из 256 МБ\nСохраняется на телевизоре при просмотре</string>
+    <string name="tv_cache_brief">Кэш: %1$.1f из 768 МБ</string>
+    <string name="tv_cache_details">Кэш миниатюр: %1$.1f МБ из 768 МБ\nПодгружается заранее в безлимитной сети</string>
     <string name="profile_clear_cache">Очистить кэш</string>
     <string name="profile_refresh">Обновить медиатеку</string>
     <string name="profile_update">Проверить обновление</string>

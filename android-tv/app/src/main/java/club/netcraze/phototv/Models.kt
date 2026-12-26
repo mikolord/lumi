@@ -75,6 +75,7 @@ fun parseLibrary(json: JSONObject, accountName: String): Library {
                 ?.takeIf { it.isFinite() && it > 0 }
             val preview = obj.optString("preview", "").ifEmpty { "/media/$id/preview" }
             val original = obj.optString("original", "").ifEmpty { "/media/$id/original" }
+            val revision = obj.optLong("revision", 0L).takeIf { it > 0 }?.let { "?v=$it" }.orEmpty()
             items += MediaItem(
                 id = id,
                 kind = obj.optString("kind", "photo"),
@@ -84,7 +85,7 @@ fun parseLibrary(json: JSONObject, accountName: String): Library {
                 durationSec = duration,
                 previewPath = preview,
                 originalPath = original,
-                thumbnailPath = if(state=="public") "/media/$id/thumbnail" else preview,
+                thumbnailPath = if (state == "public") "/media/$id/thumbnail$revision" else preview,
             )
         }
     }

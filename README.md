@@ -7,7 +7,7 @@
 | Платформа | Установка |
 | --- | --- |
 | Сервер | Docker Compose — инструкция ниже |
-| Android 8+, планшет, Android TV и Huawei Vision S | [Скачать единый APK Lumi 0.9.0-beta2](https://github.com/mikolord/lumi/releases/download/android-v0.9.0-beta2/lumi-android-0.9.0-beta2.apk) |
+| Android 8+, планшет, Android TV и Huawei Vision S | [Скачать единый APK Lumi 0.9.0-beta3](https://github.com/mikolord/lumi/releases/download/android-v0.9.0-beta3/lumi-android-0.9.0-beta3.apk) |
 | Телефон / компьютер | Открой свой сервер в браузере; можно установить как PWA |
 | iOS | Отдельное приложение готовится. Пока доступна PWA через Safari |
 

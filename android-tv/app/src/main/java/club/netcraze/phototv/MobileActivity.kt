@@ -25,6 +25,7 @@ class MobileActivity : Activity() {
     private lateinit var fallback: Button
     private lateinit var auth: MobileAccountStore
     private lateinit var thumbnails: MobileThumbnails
+    private var gridScript: androidx.webkit.ScriptHandler? = null
     private lateinit var exports: MobileExport
     private val io=Executors.newSingleThreadExecutor()
     private val main=Handler(Looper.getMainLooper())
@@ -58,7 +59,7 @@ class MobileActivity : Activity() {
         }
         super.onCreate(state)
         pickerAuth=state?.getString("picker_auth").orEmpty()
-        auth=MobileAccountStore(this);thumbnails=MobileThumbnails(this);exports=MobileExport(this)
+        auth=MobileAccountStore(this);thumbnails=(application as App).mobileThumbnails;exports=MobileExport(this)
         root=FrameLayout(this).apply{setBackgroundColor(Color.BLACK)}
         web=WebView(this);root.addView(web,FrameLayout.LayoutParams(-1,-1))
         loading=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal)
@@ -96,8 +97,24 @@ class MobileActivity : Activity() {
             override fun onRenderProcessGone(view:WebView,detail:RenderProcessGoneDetail):Boolean{rendererDead=true;root.removeView(view);view.destroy();main.post{if(!isDestroyed)recreate()};return true}
             override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse? {
                 if(!MobilePolicy.sameOrigin(origin,request.url.toString()))return null
-                if(request.method=="POST"&&request.url.path=="/api/account/logout"){auth.clear();thumbnails.cache.clear();MobileUploads.periodic(this@MobileActivity,false)}
-                return if(request.method=="GET")thumbnails.response(request.url.toString())else null
+                if (request.method == "POST") {
+                    when (request.url.path) {
+                        "/api/account/logout" -> {
+                            auth.clear()
+                            thumbnails.signOut()
+                            MobileUploads.periodic(this@MobileActivity, false)
+                        }
+                        "/api/assets/action", "/api/editor/save", "/api/editor/restore" -> {
+                            thumbnails.invalidate()
+                            main.postDelayed({
+                                if (!isDestroyed) activeAccount()?.let { thumbnails.refreshIfNeeded(it) }
+                            }, 1100)
+                        }
+                    }
+                }
+                return if (request.method == "GET" && !request.isForMainFrame &&
+                    request.requestHeaders.keys.none { it.equals("Range", true) })
+                    thumbnails.response(origin, request.url) else null
             }
         }
         web.webChromeClient=object:WebChromeClient(){
@@ -133,11 +150,15 @@ class MobileActivity : Activity() {
     private fun toast(text:String){Toast.makeText(this,text,Toast.LENGTH_LONG).show()}
     override fun onStart() {
         super.onStart()
+        thumbnails.start()
+        lastValidated = 0L
+        lastFingerprint = ""
         prefs.registerOnSharedPreferenceChangeListener(progressListener)
         main.post(poll)
         registerMediaObserver()
     }
     override fun onStop(){
+        thumbnails.stop()
         prefs.unregisterOnSharedPreferenceChangeListener(progressListener)
         main.removeCallbacks(queueChanged)
         progressScheduled = false
@@ -184,6 +205,11 @@ class MobileActivity : Activity() {
                 }
             }
         }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            gridScript?.remove()
+            gridScript = WebViewCompat.addDocumentStartJavaScript(web,
+                assets.open("grid-thumbnails.js").bufferedReader().use { it.readText() }, setOf(server))
+        }
         web.loadUrl(server+"/")
     }
     private var onboarding: MobileServerView? = null
@@ -212,7 +238,7 @@ class MobileActivity : Activity() {
         val form = MobileServerView(ui, origin, { next ->
             if (next != origin) {
                 auth.clear()
-                thumbnails.cache.clear()
+                thumbnails.signOut()
                 MobileUploads.periodic(this, false)
                 web.clearHistory()
                 lastFingerprint = ""
@@ -240,7 +266,16 @@ class MobileActivity : Activity() {
         if(origin.isEmpty()||syncBusy)return
         val server=origin;val cookie=MobilePolicy.cookieHeader(CookieManager.getInstance().getCookie(server).orEmpty())
         val fingerprint=MobilePolicy.fingerprint(server,cookie)
-        if(fingerprint.isEmpty()){if(auth.read()!=null){auth.clear();thumbnails.cache.clear();MobileUploads.periodic(this,false)};return}
+        if (fingerprint.isEmpty()) {
+            // CookieManager may still be restoring its stores at cold start. Drop all access
+            // immediately, but only purge encrypted files on an explicit/confirmed sign-out.
+            thumbnails.invalidate()
+            if (auth.read() != null) {
+                auth.clear()
+                MobileUploads.periodic(this, false)
+            }
+            return
+        }
         if(!force&&fingerprint==lastFingerprint&&SystemClock.elapsedRealtime()-lastValidated<60000)return
         lastFingerprint=fingerprint;lastValidated=SystemClock.elapsedRealtime()
         syncBusy=true
@@ -250,10 +285,21 @@ class MobileActivity : Activity() {
                 if(state.optBoolean("authenticated")){
                     val account=MobileAccount(server,cookie,state.getString("id"),state.optString("name"))
                     main.post{if(!isDestroyed&&origin==server&&MobilePolicy.fingerprint(server,CookieManager.getInstance().getCookie(server).orEmpty())==fingerprint){
-                        val previous=auth.read();if(previous?.queueKey!=account.queueKey){prefs.edit().putBoolean("auto",false).apply();MobileUploads.periodic(this,false);thumbnails.cache.clear()}
-                        auth.write(account);MobileUploads.enqueue(this)
+                        val previous = auth.read()
+                        if (previous?.queueKey != account.queueKey) {
+                            prefs.edit().putBoolean("auto", false).apply()
+                            MobileUploads.periodic(this, false)
+                            if (previous != null) thumbnails.signOut()
+                        }
+                        auth.write(account)
+                        // A process killed before onStop must keep its authenticated WebView session.
+                        io.execute { CookieManager.getInstance().flush() }
+                        MobileUploads.enqueue(this)
+                        main.postDelayed({
+                            if (!isDestroyed && auth.current(fingerprint)) thumbnails.refreshIfNeeded(account)
+                        }, 750)
                     }}
-                }else main.post{if(!isDestroyed&&origin==server&&auth.read()!=null&&MobilePolicy.fingerprint(server,CookieManager.getInstance().getCookie(server).orEmpty())==fingerprint){auth.clear();thumbnails.cache.clear();MobileUploads.periodic(this,false);queueSheet?.dialog?.dismiss();web.reload()}}
+                }else main.post{if(!isDestroyed&&origin==server&&auth.read()!=null&&MobilePolicy.fingerprint(server,CookieManager.getInstance().getCookie(server).orEmpty())==fingerprint){auth.clear();thumbnails.signOut();MobileUploads.periodic(this,false);queueSheet?.dialog?.dismiss();web.reload()}}
             }catch(_:Exception){}finally{main.post{syncBusy=false}}
         }
     }
@@ -285,7 +331,7 @@ class MobileActivity : Activity() {
             row(tools, R.drawable.ic_lumi_storage, "Очистить кэш миниатюр") {
                 sheet.dialog.dismiss()
                 io.execute {
-                    thumbnails.cache.clear()
+                    thumbnails.purge()
                     main.post { if (!isDestroyed) toast("Кэш миниатюр очищен") }
                 }
             }

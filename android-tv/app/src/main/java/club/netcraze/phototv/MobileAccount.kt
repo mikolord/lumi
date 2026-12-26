@@ -9,7 +9,7 @@ import java.util.concurrent.TimeUnit
 
 internal data class MobileAccount(val origin: String, val cookie: String, val owner: String, val name: String) {
     val queueKey: String get() = UpdateDownload.hash("$origin|owner:$owner".toByteArray())
-    val fingerprint: String get() = MobilePolicy.fingerprint(origin, cookie)
+    val fingerprint: String by lazy { MobilePolicy.fingerprint(origin, cookie) }
 }
 internal class MobileAccountStore(context: Context) {
     companion object { @Volatile private var memory: MobileAccount? = null }

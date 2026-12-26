@@ -13,6 +13,8 @@ internal class OriginCookieJar(private val origin: () -> HttpUrl?, initial: List
         persist(cookies.filter{it.name!="photo_vault"})
     }
     @Synchronized override fun loadForRequest(url:HttpUrl):List<Cookie> = if(!sameServer(url)||!accept())emptyList() else cookies.filter{it.expiresAt>System.currentTimeMillis()&&it.matches(url)}
+    @Synchronized fun hasCookie(cookie: Cookie): Boolean =
+        cookies.any { it.name == cookie.name && it.value == cookie.value && it.expiresAt > System.currentTimeMillis() }
     @Synchronized fun has(name:String):Boolean=origin()?.let{url->loadForRequest(url).any{it.name==name}}?:false
     @Synchronized fun removeVault(){cookies.removeAll{it.name=="photo_vault"};persist(cookies.toList())}
     @Synchronized fun clear(){cookies.clear();persist(emptyList())}
