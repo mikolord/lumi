@@ -43,11 +43,11 @@ internal object GridJpeg {
         } finally { bitmap.recycle() }
     }
 
-    private fun legacy(source: ByteArray, size: GridSize): Bitmap {
+    internal fun legacy(source: ByteArray, size: GridSize): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(source, 0, source.size, bounds)
         val (w, h) = size.dimensions(bounds.outWidth, bounds.outHeight)
-        val options = BitmapFactory.Options()
+        val options = BitmapFactory.Options().apply { inSampleSize = 1 }
         while (bounds.outWidth / (options.inSampleSize * 2) >= w &&
             bounds.outHeight / (options.inSampleSize * 2) >= h) options.inSampleSize *= 2
         val decoded = BitmapFactory.decodeByteArray(source, 0, source.size, options)

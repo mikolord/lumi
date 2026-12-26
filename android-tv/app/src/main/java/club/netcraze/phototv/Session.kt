@@ -37,9 +37,10 @@ class Session(context: Context) {
     private val generation=java.util.concurrent.atomic.AtomicLong()
     private val requestEpoch=ThreadLocal<Long>()
     val thumbnails=ThumbnailCache(java.io.File(context.cacheDir,"lumi-thumbnails-v1"))
+    internal val gridFrames = TvGridFrames()
     internal val gridImages = GridThumbnails(thumbnails,
         GridSize.tv(maxOf(context.resources.displayMetrics.widthPixels, context.resources.displayMetrics.heightPixels)),
-        { GridJpeg.unmetered(context) }, GridJpeg::make)
+        { GridJpeg.unmetered(context) }, GridJpeg::make, clearRendered = gridFrames::clear)
     private val secrets=SecretStore(context)
     private fun originUrl()=baseUrl.toHttpUrlOrNull()
     private val cookieJar=OriginCookieJar(::originUrl, restoreCookies(), { cookies ->

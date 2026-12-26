@@ -80,6 +80,18 @@ class MainActivity : Activity() {
     private var knownVaultGeneration=0L
     private lateinit var dateHighlight: TvDateHighlight
     private fun regularItems()=library?.regularItems.orEmpty()
+    private val prepareFrames = Runnable {
+        if (grid.adapter === mediaAdapter && grid.isShown && !isDestroyed && !isFinishing) {
+            val first = (grid.layoutManager as? GridLayoutManager)?.findFirstVisibleItemPosition() ?: 0
+            session.gridFrames.prepare(session.gridImages, mediaAdapter.currentList, first.coerceAtLeast(0))
+        }
+    }
+
+    private fun scheduleFrames() {
+        bubbleHandler.removeCallbacks(prepareFrames)
+        bubbleHandler.postDelayed(prepareFrames, 140)
+    }
+
     private val refreshLibrary = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed) return
@@ -103,6 +115,7 @@ class MainActivity : Activity() {
         }
     }
     override fun onStop() {
+        bubbleHandler.removeCallbacks(prepareFrames)
         bubbleHandler.removeCallbacks(refreshLibrary)
         if (::session.isInitialized) session.gridImages.setWarming(false)
         if (::dateTimeline.isInitialized) dateTimeline.dismiss(false)
@@ -185,6 +198,7 @@ class MainActivity : Activity() {
         grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                 if (dy != 0) updateScrollBubble()
+                scheduleFrames()
             }
         })
 
@@ -477,6 +491,7 @@ class MainActivity : Activity() {
 
     private fun showMedia(items: List<MediaItem>) {
         mediaAdapter.submitList(items) {
+            scheduleFrames()
             if(pendingScrollState!=null){grid.layoutManager?.onRestoreInstanceState(pendingScrollState);pendingScrollState=null}else if(items.isNotEmpty())grid.scrollToPosition(0)
         }
         emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
@@ -727,8 +742,13 @@ class MainActivity : Activity() {
 }
 
 // Decode at the real view size. A forced fade on cache hits makes a recycled tile look empty.
-private fun ImageView.loadGrid(url: String) {
-    load(url) {
+private fun ImageView.loadGrid(session: Session, path: String) {
+    val key = session.gridImages.renderKey(path)
+    val existing = if (key != null && key == getTag(R.id.thumb)) drawable else null
+    setTag(R.id.thumb, key)
+    val frame = existing ?: key?.let { session.gridFrames.drawable(resources, it) }
+    load(session.mediaUrl(path)) {
+        if (frame != null) placeholder(frame)
         scale(coil.size.Scale.FILL)
         precision(coil.size.Precision.EXACT)
         crossfade(false)
@@ -837,7 +857,7 @@ private class CardAdapter(val session: Session, val onClick: (Card) -> Unit) :
         val card = getItem(position)
         if (card.coverPath != null && !card.locked) {
             holder.cover.visibility = View.VISIBLE
-            holder.cover.loadGrid(session.mediaUrl(card.coverPath))
+            holder.cover.loadGrid(session, card.coverPath)
         } else {
             holder.cover.visibility = View.GONE
             holder.cover.setImageDrawable(null)
@@ -894,7 +914,7 @@ private class MediaAdapter(val onClick: (MediaItem) -> Unit) :
         applyTileHeight(holder.itemView)
         val item = getItem(position)
         val app = holder.itemView.context.applicationContext as App
-        holder.thumb.loadGrid(app.session.mediaUrl(item.thumbnailPath))
+        holder.thumb.loadGrid(app.session, item.thumbnailPath)
         if (item.isVideo) {
             holder.videoBadge.visibility = View.VISIBLE
             holder.videoBadge.text = "▶ " + (item.durationSec?.let { formatDuration(it) } ?: "")

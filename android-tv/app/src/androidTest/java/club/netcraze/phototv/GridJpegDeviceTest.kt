@@ -57,6 +57,22 @@ class GridJpegDeviceTest {
         assertEquals(width to height, bounds.outWidth to bounds.outHeight)
     }
 
+    @Test fun android8DecoderStartsAtOneAndDownsamplesLargePreviews() {
+        val src = Bitmap.createBitmap(2400, 1800, Bitmap.Config.ARGB_8888)
+        src.eraseColor(Color.rgb(190, 60, 10))
+        val data = ByteArrayOutputStream().also {
+            src.compress(Bitmap.CompressFormat.JPEG, 92, it)
+        }.toByteArray()
+        src.recycle()
+        for (size in listOf(GridSize.MOBILE, GridSize.tv(1920))) {
+            val result = GridJpeg.legacy(data, size)
+            assertEquals(size.dimensions(2400, 1800), result.width to result.height)
+            assertTrue(Color.red(result.getPixel(0,0)) > 165)
+            result.recycle()
+        }
+        assertTrue(runCatching { GridJpeg.legacy(byteArrayOf(0), GridSize.MOBILE) }.isFailure)
+    }
+
     @Test fun corruptedInputNeverProducesACachedImage() {
         assertTrue(runCatching { GridJpeg.make(byteArrayOf(1,2,3), GridSize.MOBILE) }.isFailure)
     }

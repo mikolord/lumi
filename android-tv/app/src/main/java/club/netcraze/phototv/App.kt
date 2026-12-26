@@ -27,6 +27,11 @@ class App : Application(), ImageLoaderFactory {
         })
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::session.isInitialized) session.gridFrames.clear()
+    }
+
     // Coil использует тот же OkHttpClient с cookie-сессией, что и API/видеоплеер,
     // поэтому миниатюры и оригиналы загружаются с авторизацией.
     override fun newImageLoader(): ImageLoader =

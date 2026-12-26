@@ -160,6 +160,46 @@ class GridThumbnailsTest {
         } finally { gate.countDown(); pool.shutdownNow() }
     }
 
+    @Test fun nearbyFramesAreLocalOnlyAndCannotOutliveTheirPublicSession() {
+        metered = true
+        val cache = create()
+        val snapshot = catalog(3, 5, revision = "7")
+        val path = "/media/3/thumbnail?v=7"
+        cache.setWarming(true)
+        authorize(cache, snapshot)
+        val first = cache.renderKey(path)
+        assertNotNull(first)
+        assertNull(cache.renderKey("/media/3/thumbnail?v=6"))
+        assertNull(cache.renderKey("/media/2/thumbnail"))
+        assertNull(cache.renderKey("/media/3/preview"))
+        assertNull(cache.renderKey("/shared/3/thumbnail"))
+        assertNull(cache.cachedFrame(3))
+        assertTrue(paths.isEmpty())
+        val original = cache.image(3, "7")!!
+        paths.clear()
+        assertNull(cache.cachedFrame(5))
+        val frame = cache.cachedFrame(3)!!
+        assertEquals(first, frame.first)
+        assertArrayEquals(original, frame.second)
+        cache.setWarming(false)
+        assertNull(cache.cachedFrame(3))
+        assertTrue(paths.isEmpty())
+        cache.setWarming(true)
+        authorize(cache, snapshot)
+        assertEquals(first, cache.renderKey(path))
+        cache.clearImages()
+        assertNotEquals(first, cache.renderKey(path))
+        assertNull(cache.cachedFrame(3))
+        cache.invalidate()
+        assertNull(cache.renderKey(path))
+        assertNull(cache.cachedFrame(3))
+        account = account.copy(owner = "second", cookie = "photo_account=other")
+        authorize(cache, catalog(3, revision = "7"))
+        assertNotEquals(first, cache.renderKey(path))
+        assertNull(cache.cachedFrame(3))
+        assertTrue(paths.isEmpty())
+    }
+
     @Test fun noCrossAccountOrResolutionReuseAndAuthFailureInvalidatesMemory() {
         val cache = create()
         authorize(cache, catalog(7))

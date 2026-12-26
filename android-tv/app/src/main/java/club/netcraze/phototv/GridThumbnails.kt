@@ -72,6 +72,7 @@ internal class GridThumbnails(
     private val canWarm: () -> Boolean,
     private val encode: (ByteArray, GridSize) -> ByteArray,
     private val client: OkHttpClient = MobileApi.client,
+    private val clearRendered: () -> Unit = {},
 ) {
     private val background = Executors.newSingleThreadExecutor { job ->
         Thread(job, "lumi-grid-warm").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
@@ -88,6 +89,7 @@ internal class GridThumbnails(
         val arrivals: Set<Int> = emptySet(),
     ) {
         val epoch = cache.epoch
+        val renderScope = java.util.UUID.randomUUID().toString()
         val inFlight = ConcurrentHashMap<Int, FutureTask<ByteArray?>>()
         val key = FutureTask { obtainKey(this) }
         val memory = LinkedHashMap<Int, ByteArray>(64, 0.75f, true)
@@ -125,12 +127,42 @@ internal class GridThumbnails(
             catalog.entries.values.asSequence().filter { old.catalog.entries[it.id] != it }
                 .take(16).map { it.id }.toSet()
         } else emptySet()
+        if (old != null) clearRendered()
         active = Access(account, catalog, current, arrivals)
         serial++
         schedule()
     }
 
-    @Synchronized fun invalidate() { serial++; active = null }
+    @Synchronized fun invalidate() {
+        serial++
+        active = null
+        clearRendered()
+    }
+
+    private val tilePath = Regex("/media/([0-9]+)/thumbnail(?:[?]v=([0-9]+))?")
+
+    /** Only authenticated TV grid cells can reuse a rendered bitmap. */
+    fun renderKey(path: String): String? {
+        val scope = active ?: return null
+        val match = tilePath.matchEntire(path) ?: return null
+        val id = match.groupValues[1].toIntOrNull() ?: return null
+        val entry = scope.catalog.entries[id] ?: return null
+        val v = match.groupValues[2]
+        if ((v.isNotEmpty() && v != entry.revision) || !scope.current()) return null
+        return "grid:${scope.renderScope}:$id"
+    }
+
+    /** Local-only read for the nearby TV grid. Never trigger a request or open the vault. */
+    fun cachedFrame(id: Int): Pair<String, ByteArray>? {
+        val scope = active ?: return null
+        val entry = scope.catalog.entries[id] ?: return null
+        if (!warming || !scope.key.isDone || !scope.current()) return null
+        val key = runCatching { scope.key.get() }.getOrNull() ?: return null
+        val bytes = scope.remembered(id) ?: cache.read(scope.account.origin, id, entry.permit(key, size))
+        return if (bytes != null && scope.current()) "grid:${scope.renderScope}:$id" to bytes else null
+    }
+
+    fun busyDrawing() = visible.get() > 0
 
     @Synchronized fun clear() { invalidate(); cache.clear() }
 
