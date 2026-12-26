@@ -1,8 +1,8 @@
 {
-  "versionCode": 20,
-  "versionName": "0.9.0-beta2",
+  "versionCode": 21,
+  "versionName": "0.9.0-beta3",
   "applicationId": "club.netcraze.lumi.beta",
-  "url": "https://github.com/mikolord/lumi/releases/download/android-v0.9.0-beta2/lumi-android-0.9.0-beta2.apk",
-  "sha256": "060123acf9fba9f7ebd651f2292413b4edd04fe18b5a15287e3e3189bc85ec66",
-  "notes": "Обновления с GitHub для телефона, планшета и ТВ. Обновили медиатеку и синхронизацию, на телевизоре добавили новую шкалу дат и слайд-шоу."
+  "url": "https://github.com/mikolord/lumi/releases/download/android-v0.9.0-beta3/lumi-android-0.9.0-beta3.apk",
+  "sha256": "b66a6b28d92e80df0183450286f277f8dec3f5be5af1a4e20f7ae2f8cb962cd2",
+  "notes": "Более чёткие миниатюры во всех размерах сетки Android TV. Телефон, планшет и ТВ сохраняют превью в зашифрованном кэше и заранее подгружают новые и изменённые кадры в безлимитной сети."
 }
