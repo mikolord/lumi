@@ -1,8 +1,8 @@
 {
-  "versionCode": 21,
-  "versionName": "0.9.0-beta3",
+  "versionCode": 22,
+  "versionName": "0.9.0-beta4",
   "applicationId": "club.netcraze.lumi.beta",
-  "url": "https://github.com/mikolord/lumi/releases/download/android-v0.9.0-beta3/lumi-android-0.9.0-beta3.apk",
-  "sha256": "b66a6b28d92e80df0183450286f277f8dec3f5be5af1a4e20f7ae2f8cb962cd2",
-  "notes": "Более чёткие миниатюры во всех размерах сетки Android TV. Телефон, планшет и ТВ сохраняют превью в зашифрованном кэше и заранее подгружают новые и изменённые кадры в безлимитной сети."
+  "url": "https://github.com/mikolord/lumi/releases/download/android-v0.9.0-beta4/lumi-android-0.9.0-beta4.apk",
+  "sha256": "98f0bafc8b5aaed5b976896e311174625dffb0b84627668be51bc95d0c958fdc",
+  "notes": "Чёткие миниатюры во всех размерах сетки ТВ. Телефон, планшет и ТВ сохраняют превью в зашифрованном кэше и заранее загружают новые кадры в безлимитной сети. На ТВ ускорены прокрутка и смена размера плиток. Исправлена обработка превью на Android 8."
 }
